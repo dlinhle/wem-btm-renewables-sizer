@@ -21,7 +21,9 @@ class SiteStandingData(BaseModel):
     cmd_kVA: Optional[float] = None
     dlf: float = 1.05
     tlf: float = 1.00
-    assumed_power_factor: float = 0.95
+    # Default 0.9 — used to estimate kVA from measured/derived kW when actual
+    # kVA channel data is not supplied. Override per site when known.
+    assumed_power_factor: float = 0.9
 
 
 class LoadProfile(BaseModel):

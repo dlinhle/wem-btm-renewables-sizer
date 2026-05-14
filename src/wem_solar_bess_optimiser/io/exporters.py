@@ -2402,11 +2402,18 @@ def _section_tariff(d: dict[str, Any]) -> str:
 
 
 def _section_site(d: dict[str, Any]) -> str:
+    pf = float(d.get("assumed_power_factor", 0) or 0)
+    pf_label = (
+        f"{pf:.2f} (used to estimate kVA from measured kW — override if "
+        f"actual kVA data is supplied)"
+        if pf
+        else "—"
+    )
     rows = [
         ("TNI", d.get("tni") or "—"),
         ("Voltage", _VOLTAGE_LABELS.get(d.get("voltage"), d.get("voltage", "—"))),
         ("Customer type", _CUSTOMER_LABELS.get(d.get("customer_type"), d.get("customer_type", "—"))),
-        ("Power factor", f"{d.get('assumed_power_factor', 0):.2f}"),
+        ("Power factor", pf_label),
         ("Distribution loss factor", f"{d.get('dlf', 0):.3f}"),
         ("Transmission loss factor", f"{d.get('tlf', 0):.3f}"),
     ]

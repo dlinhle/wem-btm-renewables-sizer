@@ -37,7 +37,7 @@ def test_parse_cli_defaults():
     assert inp.tariff == "RT36"
     assert inp.tni == "WMUR"
     assert inp.voltage == "LV"
-    assert inp.power_factor == "0.95"
+    assert inp.power_factor == "0.9"
 
 
 def test_parse_cli_overrides():

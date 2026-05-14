@@ -59,7 +59,7 @@ class _Inputs:
     tariff: str = "auto"
     tni: str = "WMUR"
     voltage: str = "LV"
-    power_factor: str = "0.95"
+    power_factor: str = "0.9"
     exclude_demand_tariffs: bool = False
 
 
@@ -135,7 +135,7 @@ class CostStackScreen(Screen):
             tariff=q("#tariff", Input).value.strip() or "RT36",
             tni=q("#tni", Input).value.strip() or "WMUR",
             voltage=q("#voltage", Input).value.strip() or "LV",
-            power_factor=q("#pf", Input).value.strip() or "0.95",
+            power_factor=q("#pf", Input).value.strip() or "0.9",
         )
 
     def _set_status(self, msg: str, ok: bool = True) -> None:
@@ -322,7 +322,7 @@ def _parse_cli(argv: list[str] | None = None) -> _Inputs:
     ap.add_argument("--tariff", default="RT36")
     ap.add_argument("--tni", default="WMUR")
     ap.add_argument("--voltage", default="LV", choices=["LV", "HV"])
-    ap.add_argument("--pf", default="0.95", help="assumed power factor")
+    ap.add_argument("--pf", default="0.9", help="assumed power factor")
     ap.add_argument(
         "--no-demand-tariffs",
         action="store_true",

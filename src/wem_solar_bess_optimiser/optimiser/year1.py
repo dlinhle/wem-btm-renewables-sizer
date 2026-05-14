@@ -69,7 +69,7 @@ def evaluate_year1(
     tariff: str,
     dispatch: Literal["rule", "lp"] = "rule",
     config_id: str = "cfg",
-    pf: float = 0.95,
+    pf: float = 0.9,
 ) -> Year1Result:
     t0 = time.perf_counter()
     # Solar AC, year 1 (no degradation)

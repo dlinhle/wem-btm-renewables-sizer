@@ -191,7 +191,7 @@ def load_profile(
 def select_tariff(
     load: pd.Series,
     voltage: Literal["LV", "HV"] = "LV",
-    power_factor: float = 0.95,
+    power_factor: float = 0.9,
     fy_end: Optional[int] = None,
     exclude_demand_tariffs: bool = False,
     include_rt5_rt6: bool = True,
@@ -228,7 +228,7 @@ def compute_cost_stack(
     tariff: Optional[str] = None,
     yaml_path: str | Path = DEFAULT_COST_STACK_YAML,
     voltage: Literal["LV", "HV"] = "LV",
-    power_factor: float = 0.95,
+    power_factor: float = 0.9,
     exclude_demand_tariffs: bool = False,
     include_rt5_rt6: bool = True,
 ) -> CostStackSummary:
@@ -287,7 +287,7 @@ def run_sizing_sweep(
     tariff: Optional[str] = None,
     yaml_path: str | Path = DEFAULT_COST_STACK_YAML,
     voltage: Literal["LV", "HV"] = "LV",
-    power_factor: float = 0.95,
+    power_factor: float = 0.9,
     sizing_dispatch: Literal["rule", "lp"] = "rule",
     project_start: Optional[pd.Timestamp] = None,
     output_dir: Optional[Path] = None,

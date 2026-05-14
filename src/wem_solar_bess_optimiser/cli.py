@@ -176,7 +176,12 @@ def _build_parser() -> argparse.ArgumentParser:
         p.add_argument("--load", required=True, help="path to load CSV or NEM12 file")
         p.add_argument("--nmi", default=None, help="NEM12 only: NMI to select")
         p.add_argument("--voltage", default="LV", choices=["LV", "HV"])
-        p.add_argument("--power-factor", type=float, default=0.95)
+        p.add_argument(
+            "--power-factor", type=float, default=0.9,
+            help="assumed power factor (default 0.9). Used to estimate kVA "
+                 "from measured kW when actual kVA channel data is not "
+                 "supplied. Has no effect on kW-billed tariffs (RT19, RT37).",
+        )
         p.add_argument("--no-demand-tariffs", action="store_true",
                        help="exclude metered/contract demand tariffs from auto-selection")
         p.add_argument(
@@ -256,7 +261,11 @@ def _build_parser() -> argparse.ArgumentParser:
                     metavar=("MIN", "MAX", "STEP"), default=[0.0, 500.0, 50.0])
     pb.add_argument("--dispatch", default="rule", choices=["rule", "lp"])
     pb.add_argument("--voltage", default="LV", choices=["LV", "HV"])
-    pb.add_argument("--power-factor", type=float, default=0.95)
+    pb.add_argument(
+        "--power-factor", type=float, default=0.9,
+        help="assumed power factor (default 0.9). Used to estimate kVA from "
+             "kW when no actual kVA data is provided.",
+    )
     pb.add_argument("--no-demand-tariffs", action="store_true")
     pb.add_argument(
         "--exclude-rt5-rt6", action="store_true",

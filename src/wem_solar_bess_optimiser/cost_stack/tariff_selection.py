@@ -168,7 +168,7 @@ class LoadSummary:
     peak_kw: float
 
 
-def summarise_load(load_kwh_30min: pd.Series, power_factor: float = 0.95) -> LoadSummary:
+def summarise_load(load_kwh_30min: pd.Series, power_factor: float = 0.9) -> LoadSummary:
     """Year totals + peak demand needed for eligibility checks."""
     if load_kwh_30min.empty:
         return LoadSummary(0.0, 0.0, 0.0)

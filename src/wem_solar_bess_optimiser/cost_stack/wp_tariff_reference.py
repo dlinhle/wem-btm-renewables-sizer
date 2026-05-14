@@ -312,3 +312,26 @@ DEMAND_BASIS_BY_TARIFF: dict[str, str] = {
 
 def demand_basis_for(tariff: str) -> str:
     return DEMAND_BASIS_BY_TARIFF.get(tariff, "monthly_max")
+
+
+# ---------------------------------------------------------------------------
+# Per-tariff demand BILLING UNIT.
+# Most demand-billed tariffs charge against the peak in kVA, but per the
+# 2025-26 Price List a small number bill against kW instead:
+#   * RT19 — §5.13b: demand charge expressed in $/kW/day
+#   * RT37 — §5.19b: demand charge expressed in $/kW/day
+# All other demand-billed tariffs (RT5/RT6/RT7/RT8/RT15/RT16/RT20/RT36) bill
+# in kVA. The eligibility envelope continues to express peak in kVA because
+# that's how the PDF and Tariff Structure Statement publish the bands.
+# ---------------------------------------------------------------------------
+
+DEMAND_UNIT_BY_TARIFF: dict[str, str] = {
+    "RT19": "kW",
+    "RT37": "kW",
+    # Anything not listed defaults to "kVA" via demand_unit_for().
+}
+
+
+def demand_unit_for(tariff: str) -> str:
+    """Return ``"kW"`` or ``"kVA"`` — the unit the tariff's demand rate uses."""
+    return DEMAND_UNIT_BY_TARIFF.get(tariff, "kVA")

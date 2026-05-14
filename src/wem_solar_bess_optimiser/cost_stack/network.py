@@ -303,34 +303,45 @@ def pick_demand_tier(tiers: list[DemandTier], peak_kva: float) -> DemandTier:
 # ---- Demand basis --------------------------------------------------------
 
 
-def _compute_demand_basis_kva(
+def _compute_demand_basis(
     kwh: pd.Series, basis: str, tariff: str, pf: float,
-) -> tuple[float, float]:
-    """Return (peak_kva, off_peak_fraction) used for demand + DF calculations.
+) -> tuple[float, str, float]:
+    """Return (peak_demand, unit, off_peak_fraction) for demand + DF calcs.
+
+    ``unit`` is ``"kW"`` or ``"kVA"`` per ``wp_tariff_reference.demand_unit_for``.
+    ``pf`` is only used when the unit is ``"kVA"`` — kW-billed tariffs (RT19,
+    RT37) skip the kVA conversion entirely so the bill doesn't pick up a
+    spurious 1/pf factor.
 
     The off_peak_fraction is the share of import energy in the tariff's
     'off_peak' bucket (relevant for RT5/RT6 Discount Factor).
     """
     kw = kwh * 2.0
-    kva = kw / pf
+    unit = _wp.demand_unit_for(tariff)
+    demand_series = kw if unit == "kW" else (kw / pf)
     if basis == "annual_max":
-        peak_kva = float(kva.max())
+        peak = float(demand_series.max())
     elif basis == "monthly_on_peak_max":
-        labels = pd.Series([classify_tou(t, tariff) for t in kva.index], index=kva.index)
-        on_peak_kva = kva.where(labels == "on_peak", 0.0)
-        monthly_max = on_peak_kva.groupby([on_peak_kva.index.year, on_peak_kva.index.month]).max()
-        peak_kva = float(monthly_max.mean()) if len(monthly_max) else 0.0
+        labels = pd.Series(
+            [classify_tou(t, tariff) for t in demand_series.index],
+            index=demand_series.index,
+        )
+        on_peak = demand_series.where(labels == "on_peak", 0.0)
+        monthly_max = on_peak.groupby([on_peak.index.year, on_peak.index.month]).max()
+        peak = float(monthly_max.mean()) if len(monthly_max) else 0.0
     elif basis == "none":
-        peak_kva = 0.0
+        peak = 0.0
     else:  # monthly_max
-        monthly_max = kva.groupby([kva.index.year, kva.index.month]).max()
-        peak_kva = float(monthly_max.mean()) if len(monthly_max) else 0.0
+        monthly_max = demand_series.groupby(
+            [demand_series.index.year, demand_series.index.month],
+        ).max()
+        peak = float(monthly_max.mean()) if len(monthly_max) else 0.0
     # Off-peak fraction by TOU label (always uses tariff's TOU table when known)
     labels = pd.Series([classify_tou(t, tariff) for t in kwh.index], index=kwh.index)
     total = float(kwh.sum())
     off_kwh = float(kwh[labels == "off_peak"].sum())
     off_frac = (off_kwh / total) if total > 0 else 0.0
-    return peak_kva, off_frac
+    return peak, unit, off_frac
 
 
 # ---- Annual cost -------------------------------------------------------------
@@ -347,7 +358,8 @@ class NetworkCostBreakdown:
     length_charge_aud: float
     discount_aud: float          # signed: positive number → reduction
     total_aud: float
-    peak_kva_used: float
+    peak_demand_used: float
+    peak_unit: str               # "kW" or "kVA" — billing unit for the tariff
     tier_band: str
     rates: TariffRates           # legacy first-tier view
 
@@ -380,7 +392,7 @@ def network_annual_cost(
     tariff: str,
     fy_end: int,
     cmd_kVA: float | None = None,
-    assumed_power_factor: float = 0.95,
+    assumed_power_factor: float = 0.9,
     pricing_zone: str | None = None,
     distance_to_substation_km: float = 0.0,
 ) -> tuple[float, NetworkCostBreakdown]:
@@ -391,6 +403,9 @@ def network_annual_cost(
         the right tier's fixed charge AND uses the tier's marginal demand
         rate against the kVA above the tier's lower threshold.
       * Demand basis per tariff (annual_max / monthly_max / monthly_on_peak_max).
+      * Demand billing unit per tariff: most tariffs charge in kVA, but RT19
+        and RT37 charge in kW (PDF §5.13b / §5.19b). ``assumed_power_factor``
+        only matters for kVA-billed tariffs.
       * Per-tariff 5-band TOU classification (on_peak / shoulder / off_peak /
         overnight / super_off_peak / anytime).
       * Adds a daily metering charge per ``2024 Metering`` (50 MWh threshold).
@@ -410,14 +425,18 @@ def network_annual_cost(
     days = max(1, (import_df_for_fy.index.max() - import_df_for_fy.index.min()).days + 1)
     annual_mwh = float(kwh.sum()) / 1000.0
 
-    # ---- Demand basis: derive the kVA the tariff bills against ----------
+    # ---- Demand basis: derive the peak demand the tariff bills against ----
     basis = _wp.demand_basis_for(tariff)
-    peak_kva, off_peak_frac = _compute_demand_basis_kva(
+    peak, peak_unit, off_peak_frac = _compute_demand_basis(
         kwh, basis, tariff, assumed_power_factor,
     )
 
     # ---- Pick tier (tiered tariffs only — non-tiered get the single tier) -
-    tier = pick_demand_tier(tiers, peak_kva)
+    # The tier bands for RT5/6/7/8 are published in kVA. Those tariffs are
+    # always kVA-billed (peak_unit == "kVA"), so passing ``peak`` directly is
+    # correct. Non-tiered kW-billed tariffs (RT19/RT37) get the single
+    # synthetic tier and the band edges are irrelevant.
+    tier = pick_demand_tier(tiers, peak)
 
     # ---- Fixed charge: tier-level fixed + RT-level metering charge -----
     # Fixed-charge in the tier table already embeds prior-tier accumulation
@@ -425,15 +444,19 @@ def network_annual_cost(
     fixed_c = (tier.fixed_c_per_day or 0.0) * days
 
     # ---- Demand charge -------------------------------------------------
+    # ``tier.demand_c_per_kva_day`` is the per-tariff demand rate. Its name
+    # carries the kVA legacy but for kW-billed tariffs (RT19/RT37) it holds
+    # the c/kW/day rate — same column position in the price-list JSON, just
+    # a different denomination. The unit of ``peak`` matches the rate.
     demand_c = 0.0
     if basis != "none" and tier.demand_c_per_kva_day:
         if len(tiers) > 1 and tier.lower_kva > 0.0:
             # Tiered (RT5/RT6/RT7/RT8): variable rate × kVA excess above tier's lower threshold.
-            excess_kva = max(0.0, peak_kva - tier.lower_kva)
+            excess = max(0.0, peak - tier.lower_kva)
         else:
-            # Non-tiered or first-tier: charge against the full kVA.
-            excess_kva = peak_kva
-        demand_c = excess_kva * tier.demand_c_per_kva_day * days
+            # Non-tiered or first-tier: charge against the full peak demand.
+            excess = peak
+        demand_c = excess * tier.demand_c_per_kva_day * days
 
     # ---- Energy charge: per-tariff TOU classification, 5 bands ---------
     flat = rates.flat_c_per_kwh
@@ -455,17 +478,19 @@ def network_annual_cost(
     metering_c = _wp.metering_c_per_day(tariff, annual_mwh) * days
 
     # ---- Length charge: RT5/RT6/RT7/RT8 above 1000 kVA -----------------
+    # These four tariffs are always kVA-billed (peak_unit == "kVA"), so
+    # ``peak`` is the right kVA value to pass here.
     length_charge_aud = 0.0
-    if tariff in {"RT5", "RT6", "RT7", "RT8"} and peak_kva > 1000.0:
+    if tariff in {"RT5", "RT6", "RT7", "RT8"} and peak > 1000.0:
         zone = pricing_zone or "Urban"
         length_charge_aud = _wp.demand_length_charge_aud(
-            zone, distance_to_substation_km, peak_kva, days=days,
+            zone, distance_to_substation_km, peak, days=days,
         )
 
     # ---- Discount Factor for RT5/RT6 (per WP Price List) ---------------
     discount_aud = 0.0
     if tariff in {"RT5", "RT6"}:
-        discount_share = _wp.rt5_rt6_discount_share(peak_kva, off_peak_frac)
+        discount_share = _wp.rt5_rt6_discount_share(peak, off_peak_frac)
         # Discount applies to the DEMAND component only (workbook formula).
         discount_aud = (demand_c / 100.0) * discount_share
 
@@ -485,7 +510,8 @@ def network_annual_cost(
         length_charge_aud=length_charge_aud,
         discount_aud=discount_aud,
         total_aud=total_aud,
-        peak_kva_used=peak_kva,
+        peak_demand_used=peak,
+        peak_unit=peak_unit,
         tier_band=tier.raw_band_label,
         rates=rates,
     )

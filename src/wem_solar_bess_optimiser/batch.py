@@ -128,7 +128,7 @@ def run_batch(
     project_life_years: int = 20,
     yaml_path: Path = DEFAULT_COST_STACK_YAML,
     voltage: str = "LV",
-    power_factor: float = 0.95,
+    power_factor: float = 0.9,
     dispatch: str = "rule",
     exclude_demand_tariffs: bool = False,
     include_rt5_rt6: bool = True,
