@@ -187,9 +187,10 @@ if you need a JSON-shaped payload.
   AEMO `100,NEM12,...` header, so a `.csv`-named NEM12 routes correctly.
 - **E-channels (E1, E2, …) are kWh consumption.** Multiple E suffixes are summed.
 - B-channels are export and subtracted to give net consumption.
-- Q-channels are reactive energy (kVArh) and surfaced as a side column.
-- K / T channels are flagged with a warning if they carry > 0.5 MWh — review
-  whether they represent site consumption that should be summed.
+- Q-channels are reactive import (kVArh) — surfaced as `kVArh_import`.
+- K-channels are reactive export (kVArh) — surfaced as `kVArh_export`. *Not* controlled load.
+- T-channels are apparent import (kVAh) — surfaced as `kVAh_import` directly when present; otherwise derived from `sqrt(E² + Q²)` per interval.
+- Any other suffix carrying > 0.5 MWh triggers a warning — review whether it represents site consumption.
 - Multi-NMI files require `--nmi <NMI>` (CLI) or `nmi=<NMI>` (API).
 - The NMI used + channels considered are surfaced in the report's Load
   assumptions card.

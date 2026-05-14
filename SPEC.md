@@ -138,7 +138,7 @@ class SiteStandingData(BaseModel):
     assumed_power_factor: float = 0.95
 
 class LoadProfile(BaseModel):
-    # 30-min DatetimeIndex (tz-naive, AWST). columns: kWh, optional kVArh.
+    # 30-min DatetimeIndex (tz-naive, AWST). columns: kWh, optional kVArh_import / kVArh_export / kVAh_import / kVAh_export.
     # Stored as pandas DataFrame in-memory; this model holds metadata only.
     nmi: Optional[str] = None
     suffix: Optional[str] = None
@@ -342,14 +342,20 @@ The WA NEM12 dialect is identical to the AEMO national format. Implement record 
 - `900` — End.
 
 Behaviour:
-- A file may contain **multiple NMIs and multiple suffixes** (E1=consumption, B1=export, Q1=reactive, K1=apparent). Group by `(nmi, suffix)`.
-- If both `E1` and `B1` exist, **net consumption = E1 − B1** is the default load (offer toggle to keep gross import).
-- If `Q1` exists, populate `kVArh`. Otherwise leave absent (downstream uses `assumed_power_factor`).
+- A file may contain **multiple NMIs and multiple suffixes**. Group by `(nmi, suffix)`. Suffix conventions:
+  - `E*` — active import (kWh)
+  - `B*` — active export (kWh)
+  - `Q*` — reactive import (kVArh), pairs with E
+  - `K*` — reactive export (kVArh), pairs with B (**not** controlled load)
+  - `T*` — apparent import (kVAh), measured; used directly when present
+- If both `E*` and `B*` exist, **net consumption = ΣE − ΣB** is the default load (offer toggle to keep gross import).
+- If `Q*` exists, populate `kVArh_import`. If `K*` exists, populate `kVArh_export`.
+- If `T*` exists, populate `kVAh_import` directly. Otherwise derive per-interval from `sqrt(E² + Q²)` when Q is available. `kVAh_export = sqrt(B² + K²)` when both B and K exist.
 - Honour `UOM` — convert Wh → kWh if needed.
 - Honour interval length (15, 30, 60 min): always resample to 30 min by mean for downstream (consumption is already energy per interval — sum for 15→30, divide for 60→30 → 60/2). Spell this out in the docstring; getting it wrong silently doubles everyone's bill.
 - Quality flags: log counts of `A`, `S`, `F`, `V`, `N`, `E` per NMI; warn if >5% non-`A`.
 - Time zone: store as **tz-naive AWST** (UTC+8, no DST). NEM12 timestamps are local; in WA that is AWST and DST is not observed, so this is straightforward — but assert no daylight saving by checking for absent timestamps in Oct or duplicates in Apr.
-- Output: `pandas.DataFrame` with DatetimeIndex (30-min) and columns `kWh`, optional `kVArh`. This is exactly the shape `wp_tariff_calculator` expects.
+- Output: `pandas.DataFrame` with DatetimeIndex (30-min) and required column `kWh` plus optional reactive/apparent side columns: `kVArh_import`, `kVArh_export`, `kVAh_import`, `kVAh_export`. Downstream code reads `kWh` and may read the side columns for demand calcs.
 
 ### 3.2 Generic CSV (`io/timeseries.py`)
 - Required columns: `Interval_Start` (parseable datetime), `kWh`. Optional: `kVArh`.

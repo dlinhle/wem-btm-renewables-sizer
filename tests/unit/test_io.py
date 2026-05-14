@@ -61,3 +61,56 @@ def test_net_load_E1_minus_B1():
     blocks = {("X", "E1"): e1, ("X", "B1"): b1}
     net = net_from_nmi(blocks, "X")
     assert net["kWh"].sum() == pytest.approx(48 * 0.8, abs=1e-6)
+
+
+def test_net_load_T_channel_used_directly_for_kVAh_import(caplog):
+    """T* is measured apparent (kVAh) — surfaced as kVAh_import, no warning."""
+    import logging
+    idx = pd.date_range("2024-01-01", periods=4, freq="30min")
+    e2 = pd.DataFrame({"kWh": [3.0] * 4}, index=idx)
+    q2 = pd.DataFrame({"kWh": [4.0] * 4}, index=idx)   # 3-4-5 triangle (derived kVAh would be 5)
+    t2 = pd.DataFrame({"kWh": [7.5] * 4}, index=idx)   # measured ≠ derived
+    blocks = {("X", "E2"): e2, ("X", "Q2"): q2, ("X", "T2"): t2}
+    with caplog.at_level(logging.WARNING, logger="wem_solar_bess_optimiser.io.nem12"):
+        net = net_from_nmi(blocks, "X")
+    assert "kVAh_import" in net.columns
+    assert "kVArh_import" in net.columns
+    assert net["kVAh_import"].iloc[0] == pytest.approx(7.5)   # measured T, not derived 5.0
+    assert net["kVArh_import"].iloc[0] == pytest.approx(4.0)
+    # T must not falsely warn as "site load that should be summed".
+    assert not any("site load" in r.message for r in caplog.records)
+    assert not any("not being summed" in r.message.lower() for r in caplog.records)
+
+
+def test_net_load_kVAh_derived_when_T_absent():
+    """When no T-channel exists, kVAh_import = sqrt(E² + Q²) per interval."""
+    idx = pd.date_range("2024-01-01", periods=4, freq="30min")
+    e1 = pd.DataFrame({"kWh": [3.0] * 4}, index=idx)
+    q1 = pd.DataFrame({"kWh": [4.0] * 4}, index=idx)
+    blocks = {("X", "E1"): e1, ("X", "Q1"): q1}
+    net = net_from_nmi(blocks, "X")
+    assert net["kVAh_import"].iloc[0] == pytest.approx(5.0)
+
+
+def test_net_load_K_channel_paired_with_B_export():
+    """K* is reactive export — surfaced as kVArh_export; kVAh_export from B+K."""
+    idx = pd.date_range("2024-01-01", periods=4, freq="30min")
+    e1 = pd.DataFrame({"kWh": [1.0] * 4}, index=idx)
+    b1 = pd.DataFrame({"kWh": [3.0] * 4}, index=idx)
+    k1 = pd.DataFrame({"kWh": [4.0] * 4}, index=idx)
+    blocks = {("X", "E1"): e1, ("X", "B1"): b1, ("X", "K1"): k1}
+    net = net_from_nmi(blocks, "X")
+    assert net["kVArh_export"].iloc[0] == pytest.approx(4.0)
+    assert net["kVAh_export"].iloc[0] == pytest.approx(5.0)   # sqrt(3² + 4²)
+
+
+def test_net_load_unknown_suffix_still_warns(caplog):
+    """Genuinely unrecognised suffixes (e.g. Z*) should still warn."""
+    import logging
+    idx = pd.date_range("2024-01-01", periods=48, freq="30min")
+    e1 = pd.DataFrame({"kWh": [1.0] * 48}, index=idx)
+    z9 = pd.DataFrame({"kWh": [20.0] * 48}, index=idx)   # 960 kWh / 0.96 MWh — above 0.5 MWh threshold
+    blocks = {("X", "E1"): e1, ("X", "Z9"): z9}
+    with caplog.at_level(logging.WARNING, logger="wem_solar_bess_optimiser.io.nem12"):
+        net_from_nmi(blocks, "X")
+    assert any("unrecognised suffix" in r.message for r in caplog.records)

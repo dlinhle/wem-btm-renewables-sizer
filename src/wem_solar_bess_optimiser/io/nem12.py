@@ -2,10 +2,18 @@
 
 Returns a tz-naive AWST 30-min DataFrame per (NMI, suffix).
 
-E-channel suffixes (E1, E2, …) carry **kWh consumption** — these are added up
-to give the gross import. B-channel suffixes (B1, …) carry **kWh export** and
-are subtracted in :func:`net_from_nmi`. Q-channels carry reactive energy
-(kVArh) and are surfaced separately.
+Channel-suffix conventions (NEM12 / WEM):
+
+- **E\\*** — active import (kWh). Summed to gross import.
+- **B\\*** — active export (kWh). Subtracted in :func:`net_from_nmi`.
+- **Q\\*** — reactive import (kVArh). Pairs with E.
+- **K\\*** — reactive export (kVArh). Pairs with B. *Not* controlled load.
+- **T\\*** — apparent import (kVAh). Used directly for demand calcs; never
+  summed into kWh (wrong unit).
+
+If a T-channel is absent, :func:`net_from_nmi` derives import kVAh per
+interval as ``sqrt(E² + Q²)``. Export kVAh is derived similarly from B and K
+when both are present.
 """
 from __future__ import annotations
 
@@ -19,7 +27,11 @@ log = logging.getLogger(__name__)
 
 
 def _to_kwh(value: float, uom: str) -> float:
-    """Coerce reading units to kWh. Reactive (kVArh) is returned unchanged."""
+    """Coerce active-energy units to kWh; pass reactive/apparent values unchanged.
+
+    kVArh and kVAh are *not* converted — they carry different physical units
+    from kWh and are surfaced separately by :func:`net_from_nmi`.
+    """
     u = (uom or "").strip().lower()
     if u in ("kwh", ""):
         return value
@@ -106,44 +118,71 @@ def parse_nem12(path: str | Path) -> dict[tuple[str, str], pd.DataFrame]:
 
 
 def net_from_nmi(blocks: dict[tuple[str, str], pd.DataFrame], nmi: str) -> pd.DataFrame:
-    """Return net consumption = ΣE − ΣB (gross import − export).
+    """Return net consumption with reactive/apparent side columns.
 
-    SPEC §3.1. All E-channel suffixes (E1, E2, …) are summed as consumption.
-    All B-channel suffixes are summed as export. If a Q-channel exists, its
-    sum is surfaced as a ``kVArh`` column.
+    SPEC §3.1. Output columns:
+
+    - ``kWh`` — net = ΣE − ΣB
+    - ``kVArh_import`` — ΣQ (omitted if no Q-channel)
+    - ``kVArh_export`` — ΣK (omitted if no K-channel)
+    - ``kVAh_import`` — ΣT if present; else ``sqrt(E² + Q²)`` per interval
+      (omitted if neither T nor Q exists)
+    - ``kVAh_export`` — ``sqrt(B² + K²)`` per interval, when both B and K
+      exist (omitted otherwise)
     """
-    e_channels = {k: v for k, v in blocks.items() if k[0] == nmi and k[1].upper().startswith("E")}
-    b_channels = {k: v for k, v in blocks.items() if k[0] == nmi and k[1].upper().startswith("B")}
-    q_channels = {k: v for k, v in blocks.items() if k[0] == nmi and k[1].upper().startswith("Q")}
-    # Loudly flag any other channels carrying material energy that we're about
-    # to drop on the floor — most often K* (controlled load) or T* (sub-meter).
-    other_channels = {
+    def pick(prefix: str) -> dict[tuple[str, str], pd.DataFrame]:
+        return {
+            k: v for k, v in blocks.items()
+            if k[0] == nmi and k[1].upper().startswith(prefix)
+        }
+
+    e_ch = pick("E"); b_ch = pick("B"); q_ch = pick("Q")
+    k_ch = pick("K"); t_ch = pick("T")
+
+    known_prefixes = ("E", "B", "Q", "K", "T")
+    other = {
         k: v for k, v in blocks.items()
-        if k[0] == nmi and not k[1].upper().startswith(("E", "B", "Q"))
+        if k[0] == nmi and not k[1].upper().startswith(known_prefixes)
     }
-    for key, sub in other_channels.items():
+    for key, sub in other.items():
         total_mwh = float(sub["kWh"].sum()) / 1000.0
         if total_mwh > 0.5:
             log.warning(
-                "NMI %s channel %s carries %.1f MWh that is NOT being summed into "
-                "consumption (E/K subtype not recognised). Review whether this "
-                "represents site load that should be included.",
+                "NMI %s channel %s carries %.1f MWh under an unrecognised suffix — "
+                "review whether this should be summed into consumption.",
                 nmi, key[1], total_mwh,
             )
-    if not e_channels:
+    if not e_ch:
         raise KeyError(f"No E-channel (consumption) suffix for NMI {nmi}")
 
-    df = None
-    for _key, sub in e_channels.items():
-        df = sub.copy() if df is None else df.add(sub.reindex(df.index, fill_value=0.0), fill_value=0.0)
-    assert df is not None
-    for _key, sub in b_channels.items():
-        df["kWh"] = df["kWh"] - sub["kWh"].reindex(df.index, fill_value=0.0)
-    if q_channels:
-        q_sum = None
-        for _key, sub in q_channels.items():
-            q_sum = sub["kWh"].copy() if q_sum is None else q_sum.add(
-                sub["kWh"].reindex(q_sum.index, fill_value=0.0), fill_value=0.0,
-            )
-        df["kVArh"] = q_sum.reindex(df.index, fill_value=0.0)
+    def sum_blocks(group: dict[tuple[str, str], pd.DataFrame]) -> pd.Series | None:
+        if not group:
+            return None
+        series = [sub["kWh"] for sub in group.values()]
+        return pd.concat(series, axis=1).fillna(0.0).sum(axis=1)
+
+    e_sum = sum_blocks(e_ch)
+    b_sum = sum_blocks(b_ch)
+    q_sum = sum_blocks(q_ch)
+    k_sum = sum_blocks(k_ch)
+    t_sum = sum_blocks(t_ch)
+
+    assert e_sum is not None
+    df = pd.DataFrame({"kWh": e_sum})
+    if b_sum is not None:
+        df["kWh"] = df["kWh"].sub(b_sum.reindex(df.index, fill_value=0.0), fill_value=0.0)
+    if q_sum is not None:
+        df["kVArh_import"] = q_sum.reindex(df.index, fill_value=0.0)
+    if k_sum is not None:
+        df["kVArh_export"] = k_sum.reindex(df.index, fill_value=0.0)
+    if t_sum is not None:
+        df["kVAh_import"] = t_sum.reindex(df.index, fill_value=0.0)
+    elif q_sum is not None:
+        e_a = e_sum.reindex(df.index, fill_value=0.0)
+        q_a = q_sum.reindex(df.index, fill_value=0.0)
+        df["kVAh_import"] = (e_a.pow(2) + q_a.pow(2)).pow(0.5)
+    if b_sum is not None and k_sum is not None:
+        b_a = b_sum.reindex(df.index, fill_value=0.0)
+        k_a = k_sum.reindex(df.index, fill_value=0.0)
+        df["kVAh_export"] = (b_a.pow(2) + k_a.pow(2)).pow(0.5)
     return df
