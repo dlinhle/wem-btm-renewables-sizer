@@ -181,20 +181,26 @@ from . import wp_tariff_reference as _wp
 def classify_tou(ts: pd.Timestamp, tariff: str | None = None) -> str:
     """Return the TOU band for ``ts`` under ``tariff``.
 
-    When ``tariff`` is None, falls back to the simplified RT5-style weekday
-    15:00–21:00 = on_peak / else off_peak.
+    Every supported tariff has an entry in ``wp_tariff_reference.WEEKDAY_TOU``
+    and ``WEEKEND_TOU``; an unknown tariff is a coding error rather than a
+    case to silently paper over. ``tariff=None`` is preserved for callers
+    that want a simple "weekday 15:00–21:00 = on_peak" default (used by a
+    handful of diagnostics).
     """
-    if tariff:
-        is_weekend = ts.dayofweek >= 5
-        table = _wp.WEEKEND_TOU.get(tariff) if is_weekend else _wp.WEEKDAY_TOU.get(tariff)
-        if table is not None:
-            return table[ts.hour]
-    # Fallback (legacy default)
-    if ts.dayofweek >= 5:
+    if tariff is None:
+        if ts.dayofweek >= 5:
+            return "off_peak"
+        if 15 <= ts.hour < 21:
+            return "on_peak"
         return "off_peak"
-    if 15 <= ts.hour < 21:
-        return "on_peak"
-    return "off_peak"
+    is_weekend = ts.dayofweek >= 5
+    table = _wp.WEEKEND_TOU.get(tariff) if is_weekend else _wp.WEEKDAY_TOU.get(tariff)
+    if table is None:
+        raise KeyError(
+            f"no TOU table for tariff {tariff!r}; add it to "
+            f"wp_tariff_reference.{'WEEKEND_TOU' if is_weekend else 'WEEKDAY_TOU'}"
+        )
+    return table[ts.hour]
 
 
 # ---- Tiered demand-rate helpers -----------------------------------------

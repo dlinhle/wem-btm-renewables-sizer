@@ -16,10 +16,14 @@ from typing import Optional
 # Per-tariff TOU classification, weekday + weekend × 24 hours.
 # Strings are normalised to lower-snake-case bands used by the rest of the
 # code: "on_peak", "shoulder", "off_peak", "overnight", "super_off_peak",
-# "anytime". Public holidays follow the weekend mapping for RT5-RT8; for all
-# other tariffs they follow the weekday mapping (workbook TariffHrs!K21=1
-# for RT5/RT6, 0 for others — we keep RT7/RT8 as weekend-on-public-holidays
-# too as they share A5/A6 hour-of-day pattern).
+# "anytime".
+#
+# Public holidays: this module uses ``dayofweek`` only — it does not consult a
+# public-holiday calendar. SPEC §888 explicitly accepts this simplification:
+# WP rules differ across RTs (RT5-RT8 / RT17-RT22 treat public holidays as
+# weekends; RT3/RT4/RT15/RT16 treat them as weekdays) and the error from
+# ignoring ~10 public-holiday days/year is small compared to the energy-cost
+# uncertainty already in the model. Revisit if/when a holiday calendar lands.
 # ---------------------------------------------------------------------------
 
 _OFF = "off_peak"
@@ -33,18 +37,29 @@ _AT = "anytime"
 WEEKDAY_TOU: dict[str, tuple[str, ...]] = {
     "RT1":  (_AT,) * 24,
     "RT2":  (_AT,) * 24,
+    # RT3/RT15: on-peak 07:00–21:00 (PDF Tables 5.1 / 5.4).
+    "RT3":  (_OFF,)*7 + (_ON,)*14 + (_OFF,)*3,
+    "RT15": (_OFF,)*7 + (_ON,)*14 + (_OFF,)*3,
+    # RT4/RT16: on-peak 08:00–22:00 (PDF Tables 5.1 / 5.4).
+    "RT4":  (_OFF,)*8 + (_ON,)*14 + (_OFF,)*2,
+    "RT16": (_OFF,)*8 + (_ON,)*14 + (_OFF,)*2,
     "RT5":  (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,        # 15:00–21:00 On
     "RT6":  (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
     "RT7":  (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
     "RT8":  (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
     "RT13": (_AT,) * 24,
     "RT14": (_AT,) * 24,
-    "RT17": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,        # 3-part TOU mirrors RT5
-    "RT18": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
+    # RT17/RT18: 3-band TOU per PDF Table 5.5 — off 00–12, shoulder 12–15,
+    # on 15–21, off 21–24. Previously coded as 2-band, dropping the shoulder.
+    "RT17": (_OFF,)*12 + (_SH,)*3 + (_ON,)*6 + (_OFF,)*3,
+    "RT18": (_OFF,)*12 + (_SH,)*3 + (_ON,)*6 + (_OFF,)*3,
     "RT19": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
     "RT20": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
-    "RT21": (_OV,)*4 + (_OFF,)*2 + (_SH,)*9 + (_ON,)*6 + (_OFF,)*2 + (_OV,)*1,
-    "RT22": (_OV,)*4 + (_OFF,)*2 + (_SH,)*9 + (_ON,)*6 + (_OFF,)*2 + (_OV,)*1,
+    # RT21/RT22 weekday: overnight 23–04, off 04–07, shoulder 07–15,
+    # on 15–21, off 21–23 (PDF Table 5.8). Previously had hour 6 mis-coded
+    # as shoulder.
+    "RT21": (_OV,)*4 + (_OFF,)*3 + (_SH,)*8 + (_ON,)*6 + (_OFF,)*2 + (_OV,)*1,
+    "RT22": (_OV,)*4 + (_OFF,)*3 + (_SH,)*8 + (_ON,)*6 + (_OFF,)*2 + (_OV,)*1,
     # RT34-RT37: 5-band TOU per workbook TariffHrs cols W-Z.
     "RT34": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
     "RT35": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
@@ -248,10 +263,13 @@ DEMAND_BASIS_BY_TARIFF: dict[str, str] = {
     "RT20": "monthly_on_peak_max",
     "RT36": "monthly_on_peak_max",
     "RT37": "monthly_on_peak_max",
-    # Tariffs with no demand charge.
-    "RT1": "none", "RT2": "monthly_max",  # RT2 charges metered demand if >50 kVA but
-    "RT13": "none", "RT14": "none",        # we keep monthly_max as the conservative
-    "RT17": "none", "RT18": "monthly_max", # default where the workbook is ambiguous.
+    # Tariffs with no demand charge per the 2025-26 Price List (Table 8.1).
+    # RT2 and RT18 were previously defaulted to monthly_max as a defensive
+    # placeholder; neither has a demand rate in the PDF, so "none" is correct
+    # and avoids accidentally billing demand if a stray rate ever appears.
+    "RT1": "none", "RT2": "none",
+    "RT13": "none", "RT14": "none",
+    "RT17": "none", "RT18": "none",
     "RT21": "none", "RT22": "none",
     "RT34": "none", "RT35": "none",
 }
