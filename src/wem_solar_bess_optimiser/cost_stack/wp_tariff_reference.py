@@ -67,10 +67,45 @@ WEEKDAY_TOU: dict[str, tuple[str, ...]] = {
     "RT37": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
 }
 
+# Weekend hour-of-day classification per the 2025-26 Price List. Until this
+# table was made explicit the code used a blanket "everything that isn't
+# anytime is off_peak on weekends" rule, which under-billed RT34-RT37
+# (whose TOU bands apply Mon-Sun per Tables 5.10-5.12) and dropped the
+# RT21/RT22 overnight band (Table 5.8) entirely. The shapes below come
+# directly from the PDF.
 WEEKEND_TOU: dict[str, tuple[str, ...]] = {
-    code: (_AT,) * 24 if code in {"RT1", "RT2", "RT13", "RT14"}
-    else (_OFF,) * 24
-    for code in WEEKDAY_TOU.keys()
+    # Flat-rate tariffs — anytime on weekends as on weekdays.
+    "RT1":  (_AT,) * 24,
+    "RT2":  (_AT,) * 24,
+    "RT13": (_AT,) * 24,
+    "RT14": (_AT,) * 24,
+    # RT3 / RT4 / RT15 / RT16 — TOU bands apply every day of the week
+    # (Tables 5.1 / 5.4). Same shape as weekday.
+    "RT3":  (_OFF,)*7 + (_ON,)*14 + (_OFF,)*3,
+    "RT15": (_OFF,)*7 + (_ON,)*14 + (_OFF,)*3,
+    "RT4":  (_OFF,)*8 + (_ON,)*14 + (_OFF,)*2,
+    "RT16": (_OFF,)*8 + (_ON,)*14 + (_OFF,)*2,
+    # RT5-RT8 — weekend = off-peak entire day (Tables 5.2 / 5.3 / 5.5 / 5.6).
+    "RT5":  (_OFF,) * 24,
+    "RT6":  (_OFF,) * 24,
+    "RT7":  (_OFF,) * 24,
+    "RT8":  (_OFF,) * 24,
+    # RT17-RT20 — weekend = off-peak entire day (Tables 5.5 / 5.7).
+    "RT17": (_OFF,) * 24,
+    "RT18": (_OFF,) * 24,
+    "RT19": (_OFF,) * 24,
+    "RT20": (_OFF,) * 24,
+    # RT21 / RT22 — overnight 23:00-04:00 + off-peak 04:00-23:00 on weekends
+    # (Table 5.8). Previously coded as off_peak × 24, so the overnight band
+    # was never billed on weekends.
+    "RT21": (_OV,)*4 + (_OFF,)*19 + (_OV,)*1,
+    "RT22": (_OV,)*4 + (_OFF,)*19 + (_OV,)*1,
+    # RT34-RT37 — 5-band TOU applies Mon-Sun per Tables 5.10 / 5.11 / 5.12.
+    # Same shape as weekday.
+    "RT34": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
+    "RT35": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
+    "RT36": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
+    "RT37": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
 }
 
 
