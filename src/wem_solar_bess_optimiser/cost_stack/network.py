@@ -313,12 +313,33 @@ def _compute_demand_basis(
     RT37) skip the kVA conversion entirely so the bill doesn't pick up a
     spurious 1/pf factor.
 
+    For the ``monthly_max`` and ``monthly_on_peak_max`` bases, the returned
+    ``peak`` is a DAYS-WEIGHTED average of the per-month peaks rather than a
+    plain mean. PDF §5.13b/§5.14b/§5.18b/§5.19b say the demand charge is
+    "measured over a billing period which is payable each day" — i.e. the
+    bill is ``rate × Σ_m (peak_m × days_in_m)``. With the days-weighted peak,
+    the caller's ``rate × peak × total_days`` recovers exactly that sum
+    (so non-uniform month lengths no longer introduce a ~1-2% bias).
+
     The off_peak_fraction is the share of import energy in the tariff's
     'off_peak' bucket (relevant for RT5/RT6 Discount Factor).
     """
     kw = kwh * 2.0
     unit = _wp.demand_unit_for(tariff)
     demand_series = kw if unit == "kW" else (kw / pf)
+
+    def _days_weighted_monthly_peak(series: pd.Series) -> float:
+        if series.empty:
+            return 0.0
+        grouped = series.groupby([series.index.year, series.index.month])
+        monthly_peak = grouped.max()
+        # ``count`` here is # of 30-min intervals per month; 48 per day.
+        monthly_days = grouped.count() / 48.0
+        total_days = float(monthly_days.sum())
+        if total_days <= 0:
+            return 0.0
+        return float((monthly_peak * monthly_days).sum() / total_days)
+
     if basis == "annual_max":
         peak = float(demand_series.max())
     elif basis == "monthly_on_peak_max":
@@ -327,15 +348,11 @@ def _compute_demand_basis(
             index=demand_series.index,
         )
         on_peak = demand_series.where(labels == "on_peak", 0.0)
-        monthly_max = on_peak.groupby([on_peak.index.year, on_peak.index.month]).max()
-        peak = float(monthly_max.mean()) if len(monthly_max) else 0.0
+        peak = _days_weighted_monthly_peak(on_peak)
     elif basis == "none":
         peak = 0.0
     else:  # monthly_max
-        monthly_max = demand_series.groupby(
-            [demand_series.index.year, demand_series.index.month],
-        ).max()
-        peak = float(monthly_max.mean()) if len(monthly_max) else 0.0
+        peak = _days_weighted_monthly_peak(demand_series)
     # Off-peak fraction by TOU label (always uses tariff's TOU table when known)
     labels = pd.Series([classify_tou(t, tariff) for t in kwh.index], index=kwh.index)
     total = float(kwh.sum())
@@ -503,11 +520,14 @@ def network_annual_cost(
         )
 
     # ---- Discount Factor for RT5/RT6 (per WP Price List) ---------------
+    # PDF §5.3.1(a)/(b) and §5.4.1(a)/(b): both the FIXED metered demand
+    # charge and the VARIABLE metered demand charge are multiplied by
+    # (1-Discount). §5.3.2 note 1 carves out the demand-length component,
+    # so length_charge_aud is correctly left out of the discounted base.
     discount_aud = 0.0
     if tariff in {"RT5", "RT6"}:
         discount_share = _wp.rt5_rt6_discount_share(peak, off_peak_frac)
-        # Discount applies to the DEMAND component only (workbook formula).
-        discount_aud = (demand_c / 100.0) * discount_share
+        discount_aud = ((fixed_c + demand_c) / 100.0) * discount_share
 
     # ---- RT7/RT8 administration charge (PDF Table 8.17) ----------------
     # Flat daily charge by chargeable-demand tier. The constant existed in
