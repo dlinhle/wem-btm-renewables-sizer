@@ -166,21 +166,23 @@ def metering_c_per_day(tariff: str, annual_mwh: float) -> float:
 # Two bands: first 10 km, length over 10 km. Each in c/kVA/km/day.
 # ---------------------------------------------------------------------------
 
-# Pricing zone → (rate_first_10km, rate_above_10km) in c/kVA/km/day
+# Pricing zone → (rate_first_10km, rate_above_10km) in c/kVA/km/day.
+# Values refreshed from the 2025-26 Price List (Tables 8.12 and 8.13);
+# previous values were ~89% of these (2024-25 vintage).
 DEMAND_LENGTH_RATES_LT_7000_KVA: dict[str, tuple[float, float]] = {
     "CBD":    (0.000, 0.000),
-    "Urban":  (1.790, 1.265),
-    "Mining": (0.383, 0.268),
-    "Mixed":  (0.835, 0.577),
-    "Rural":  (0.520, 0.362),
+    "Urban":  (2.003, 1.415),
+    "Mining": (0.429, 0.300),
+    "Mixed":  (0.935, 0.646),
+    "Rural":  (0.582, 0.406),
 }
 
 DEMAND_LENGTH_RATES_GT_7000_KVA: dict[str, tuple[float, float]] = {
     "CBD":    (0.000, 0.000),
-    "Urban":  (1.533, 1.076),
-    "Mining": (0.331, 0.231),
-    "Mixed":  (0.719, 0.499),
-    "Rural":  (0.451, 0.310),
+    "Urban":  (1.715, 1.204),
+    "Mining": (0.371, 0.258),
+    "Mixed":  (0.805, 0.558),
+    "Rural":  (0.505, 0.347),
 }
 
 
