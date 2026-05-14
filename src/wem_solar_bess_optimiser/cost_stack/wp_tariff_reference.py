@@ -152,13 +152,27 @@ METER_T815_C_PER_DAY: dict[str, float] = {
     "M19": 886.956, "M20": 87.167,
 }
 
-# (M-code-when-≤50MWh, M-code-when->50MWh) per tariff. The 50 MWh threshold
-# is not in the PDF — PDF Appendix E specifies a single metering reference
-# service per RT (or one selected by the retailer). This 2-tuple structure
-# is retained as a stand-in until Appendix E is reviewed; see the open
-# audit item. The per-tariff M-code choices below are the existing
-# pre-refresh values, internally consistent with the workbook the code was
-# originally derived from.
+# (M-code-when-≤50MWh, M-code-when->50MWh) per tariff.
+#
+# The 50 MWh threshold IS the published rule. ERA Appendix E §E.1.2 (page 73)
+# explicitly says: "The standard metering service ... will vary depending on
+# whether the throughput at the connection point is greater or lower than
+# 50 MWh/a. The reference service (metering) denoted * ... is the 'standard'
+# reference service (metering) for connection points with throughput lower
+# than 50 MWh/a. ... denoted ** ... for connection points with throughput
+# equal to or greater than 50 MWh/a." So the small/large 2-tuple structure
+# below is PDF-correct, not a workbook artefact.
+#
+# Verified against Appendix E Table E.1.2 (small * / large ** column ticks):
+#   RT1 (A1)    M1, M4   ✓    RT5 (A5 HV Demand)  M5, M6   ✓
+#   RT2 (A2)    M1, M4   ✓    RT6 (A6 LV Demand)  M3, M4   ✓
+#   RT3 (A3)    M2, M4   ✓    RT7 (A7 HV CMD)     M5, M6   ✓
+#   RT4 (A4)    M2, M4   ✓    RT8 (A8 LV CMD)     M3, M4   ✓
+#
+# RT11/RT13-RT22 and RT34-RT37 entries below are plausible but NOT verified
+# against Appendix E — the Appendix's A11-A23 reference services do not map
+# 1:1 to the Price List's RT11-RT41, so resolving each needs a section-by-
+# section read of Price List §5 to confirm the underlying reference service.
 _METER_MCODE_BY_TARIFF: dict[str, tuple[str, str]] = {
     "RT1": ("M1", "M4"), "RT2": ("M1", "M4"), "RT3": ("M2", "M4"), "RT4": ("M2", "M4"),
     "RT5": ("M5", "M6"), "RT6": ("M3", "M4"), "RT7": ("M5", "M6"), "RT8": ("M3", "M4"),

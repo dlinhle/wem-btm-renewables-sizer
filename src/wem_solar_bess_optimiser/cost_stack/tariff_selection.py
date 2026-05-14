@@ -96,14 +96,20 @@ TARIFF_REGISTRY: dict[str, TariffMeta] = {
     "RT37": TariffMeta("RT37", "Table 8.3", is_residential=False, voltage="LV",
                        has_demand_charge=True, auto_selectable=True,
                        notes="A37 LV TOU + demand alt (pricing tiered by kVA)"),
-    "RT5":  TariffMeta("RT5",  "Table 8.9",  is_residential=False, voltage="LV",
+    # RT5/RT6 voltage labels: per PDF §5.3 (RT5 = "High voltage metered
+    # demand") and §5.4 ("RT6 ... but for customers connected at low voltage")
+    # plus Appendix E Table E.1.2 (A5 = HV Demand Exit, A6 = LV Demand Exit).
+    # These were previously flipped (RT5 marked LV, RT6 marked HV), which
+    # caused the auto-selector to offer LV sites the HV-priced demand tariff
+    # and vice versa.
+    "RT5":  TariffMeta("RT5",  "Table 8.9",  is_residential=False, voltage="HV",
                        max_peak_kva=1500.0, has_demand_charge=True,
                        auto_selectable=True,
-                       notes="A5 LV demand-stepped — eligible up to 1500 kVA"),
-    "RT6":  TariffMeta("RT6",  "Table 8.10", is_residential=False, voltage="HV",
+                       notes="A5 HV demand-stepped — eligible up to 1500 kVA"),
+    "RT6":  TariffMeta("RT6",  "Table 8.10", is_residential=False, voltage="LV",
                        max_peak_kva=1500.0, has_demand_charge=True,
                        auto_selectable=True,
-                       notes="A6 HV demand-stepped — eligible up to 1500 kVA"),
+                       notes="A6 LV demand-stepped — eligible up to 1500 kVA"),
     "RT7":  TariffMeta("RT7",  "Table 8.11", is_residential=False, voltage="HV",
                        min_peak_kva=1000.0,
                        requires_specific_tni=True, has_demand_charge=True,

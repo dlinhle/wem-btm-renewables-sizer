@@ -45,22 +45,28 @@ def test_residential_codes_always_filtered(factory_load, site_lv):
 
 
 def test_voltage_gate(factory_load):
-    """HV tariffs (RT6/7/8) are not eligible at an LV site."""
+    """HV tariffs (RT5/7) are not eligible at an LV site.
+
+    Per PDF §5.3 / §5.4 / Appendix E Table E.1.2: RT5 = HV metered demand,
+    RT6 = LV metered demand. Earlier code had these swapped.
+    """
     lv = SiteStandingData(tni="WMUR", voltage="LV")
     hv = SiteStandingData(tni="WMUR", voltage="HV")
     elig_lv = {c for c, _ in eligible_tariffs(lv, factory_load)}
     elig_hv = {c for c, _ in eligible_tariffs(hv, factory_load)}
-    assert "RT6" not in elig_lv
-    # RT5 is LV-only.
-    assert "RT5" in elig_lv
-    assert "RT5" not in elig_hv
+    # RT5 is HV-only.
+    assert "RT5" not in elig_lv
+    assert "RT5" in elig_hv
+    # RT6 is LV-only.
+    assert "RT6" in elig_lv
+    assert "RT6" not in elig_hv
 
 
 def test_peak_kva_bands(factory_load, site_lv):
     """At 147 kVA peak on LV, the auto-pool eligibility envelope is:
 
-      * RT5/RT14 max 1500 kVA → eligible
-      * RT6 HV → filtered on voltage
+      * RT6/RT14 max 1500 kVA → eligible (RT6 is the LV metered-demand tariff)
+      * RT5 HV → filtered on voltage
       * RT7/RT8 require min 1000 kVA + zone TNI → filtered
       * RT34-RT37 unbounded LV (kVA-tiered pricing only) → eligible
       * RT2 max 1500 kVA → eligible
@@ -73,8 +79,10 @@ def test_peak_kva_bands(factory_load, site_lv):
     for code in ("RT15", "RT16", "RT17", "RT18", "RT19", "RT20", "RT21", "RT22"):
         assert code not in elig, f"{code} should be excluded (not in auto-pool)"
     # In the auto-pool and meets all envelopes at 147 kVA LV.
-    for code in ("RT2", "RT5", "RT14", "RT34", "RT35", "RT36", "RT37"):
+    for code in ("RT2", "RT6", "RT14", "RT34", "RT35", "RT36", "RT37"):
         assert code in elig, f"{code} should be eligible at 147 kVA"
+    # RT5 (HV) must NOT be eligible at this LV site.
+    assert "RT5" not in elig
 
 
 def test_outside_pool_filtered(factory_load, site_lv):
@@ -93,25 +101,27 @@ def test_select_cheapest_picks_lowest(factory_load, site_lv):
     assert res.chosen == cheapest.code
 
 
-def test_rt5_demand_fix(factory_load, site_lv):
-    """Regression: RT5 used to come back at only the fixed charge (~$773).
-
-    With the workbook-aligned mechanics (tier ladder + annual-peak basis +
-    DF discount + metering), a 147 kVA LV site should land in roughly the
-    $30k–$80k range.
+def test_metered_demand_pricing_regression(factory_load, site_lv):
+    """Regression: the metered-demand tariff used to come back at only the
+    fixed charge (~$773). With the workbook-aligned mechanics (tier ladder
+    + annual-peak basis + DF discount + metering), a 147 kVA LV site
+    pricing on RT6 (the LV metered-demand tariff per PDF §5.4) should
+    land in roughly the $30k–$80k range.
     """
     res = select_cheapest_tariff(factory_load, site_lv, fy_end=2026)
-    rt5 = next(c for c in res.candidates if c.code == "RT5")
-    assert rt5.annual_aud is not None
-    assert 30_000 < rt5.annual_aud < 80_000, f"RT5 priced at {rt5.annual_aud:.0f}"
+    rt6 = next(c for c in res.candidates if c.code == "RT6")
+    assert rt6.annual_aud is not None
+    assert 30_000 < rt6.annual_aud < 80_000, f"RT6 priced at {rt6.annual_aud:.0f}"
 
 
 def test_exclude_demand_tariffs(factory_load, site_lv):
     """exclude_demand_tariffs filters out tariffs with metered/contract demand."""
     inclusive = {c for c, _ in eligible_tariffs(site_lv, factory_load)}
     exclusive = {c for c, _ in eligible_tariffs(site_lv, factory_load, exclude_demand_tariffs=True)}
-    # Demand-billed tariffs in the auto-pool must be filtered out.
-    for code in ("RT5", "RT36", "RT37"):
+    # Demand-billed tariffs in the auto-pool at an LV site must be filtered.
+    # RT6 is the LV metered-demand tariff (RT5 is its HV sibling — not
+    # eligible at this LV site regardless of the demand-tariff exclusion).
+    for code in ("RT6", "RT36", "RT37"):
         assert code in inclusive
         assert code not in exclusive
     # The factory peaks at 147 kVA, above the 120 kVA cap for every
@@ -156,11 +166,11 @@ def test_summarise_load_basic(factory_load):
 
 def test_is_eligible_reason_strings(site_lv):
     """The reason field is human-readable enough to surface in the TUI."""
-    # Build a tiny series at a low peak so HV tariff fails on voltage first.
+    # Build a tiny series at a low peak so the HV tariff fails on voltage first.
     idx = pd.date_range("2025-07-01", periods=48, freq="30min")
     load = pd.Series(1.0, index=idx)
     ls = summarise_load(load, 0.95)
-    meta = TARIFF_REGISTRY["RT6"]  # HV
+    meta = TARIFF_REGISTRY["RT5"]  # HV demand tariff
     ok, reason = is_eligible(meta, site_lv, ls)
     assert not ok
     assert "voltage" in reason.lower()
