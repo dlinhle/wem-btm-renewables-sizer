@@ -358,6 +358,7 @@ class NetworkCostBreakdown:
     length_charge_aud: float
     admin_aud: float             # RT7/RT8 only — Table 8.17
     rt8_lv_aud: float            # RT8 only — Table 8.18
+    enuc_aud: float              # RT7/RT8 excess network usage — §5.5.2/§5.6.2
     discount_aud: float          # signed: positive number → reduction
     total_aud: float
     peak_demand_used: float
@@ -397,6 +398,7 @@ def network_annual_cost(
     assumed_power_factor: float = 0.9,
     pricing_zone: str | None = None,
     distance_to_substation_km: float = 0.0,
+    tni: str | None = None,
 ) -> tuple[float, NetworkCostBreakdown]:
     """Compute network cost for one FY of 30-min import data.
 
@@ -433,14 +435,15 @@ def network_annual_cost(
         kwh, basis, tariff, assumed_power_factor,
     )
 
-    # ---- RT7/RT8: floor chargeable demand at CMD (contracted max demand) -
-    # PDF §5.5.1, §5.6.1 — zone-substation tariffs bill against "no less than
-    # CMD" for the chargeable demand. When the site supplies cmd_kVA, take
-    # max(measured peak, CMD) as the value driving tier selection, demand
-    # charge, length charge, and the admin tier below. When cmd_kVA is None
-    # (the common BTM-sizing case), fall back to the measured peak — no
-    # behaviour change versus before this commit.
-    if tariff in {"RT7", "RT8"} and cmd_kVA is not None and cmd_kVA > peak:
+    # ---- RT7/RT8: chargeable demand = CMD when supplied -----------------
+    # PDF §5.5.1, §5.6.1: RT7/RT8 fixed, variable demand, and length charges
+    # are always calculated "by the CMD (expressed in kVA)". If measured
+    # peak exceeds CMD that excess is captured by ENUC below (§5.5.2/§5.6.2),
+    # NOT by inflating the base bill. When cmd_kVA is None (the common
+    # BTM-sizing case) we fall back to measured peak with no ENUC, so
+    # behaviour for non-CMD sites is unchanged.
+    measured_peak_kva = peak  # retained for ENUC; ``peak`` flips to CMD below
+    if tariff in {"RT7", "RT8"} and cmd_kVA is not None:
         peak = float(cmd_kVA)
 
     # ---- Pick tier (tiered tariffs only — non-tiered get the single tier) -
@@ -524,11 +527,49 @@ def network_annual_cost(
             + _wp.RT8_LV_VARIABLE_C_PER_KVA_DAY * peak * days
         ) / 100.0
 
+    # ---- ENUC — Excess network usage charges (PDF §5.5.2 / §5.6.2) -----
+    # RT7/RT8 only, and only when cmd_kVA is supplied. ENUC is billed
+    # monthly: for each month whose measured peak (PD) exceeds CMD, an
+    # additional charge applies equal to ENUM × (PD - CMD) / CMD × the
+    # variable network charges for that month. The PDF explicitly excludes
+    # metering and admin from the "charges" term. For RT8 the LV component
+    # is included; for RT7 it isn't (RT7 has no LV term).
+    # Strict reading of the PDF splits charges into Transmission and
+    # Distribution components; the codebase only carries a bundled rate so
+    # the combined form is mathematically equivalent.
+    enuc_aud = 0.0
+    if tariff in {"RT7", "RT8"} and cmd_kVA is not None and cmd_kVA > 0:
+        enum_factor = _wp.enum_for_tni(tni)
+        pf = assumed_power_factor if assumed_power_factor > 0 else 1e-9
+        kva = (kwh * 2.0) / pf
+        monthly_max = kva.groupby([kva.index.year, kva.index.month]).max()
+        intervals_per_month = kwh.groupby(
+            [kwh.index.year, kwh.index.month],
+        ).count()
+        # Per-day variable network charges (already at CMD because the
+        # block above billed against CMD when cmd_kVA was supplied).
+        variable_aud_per_day = (
+            (fixed_c + demand_c) / max(days, 1) / 100.0
+            + length_charge_aud / max(days, 1)
+        )
+        if tariff == "RT8":
+            variable_aud_per_day += rt8_lv_aud / max(days, 1)
+        for (yr, mo), pd_kva in monthly_max.items():
+            if pd_kva > cmd_kVA:
+                mo_days = float(intervals_per_month.get((yr, mo), 0)) / 48.0
+                mo_charges = variable_aud_per_day * mo_days
+                enuc_aud += (
+                    enum_factor
+                    * (pd_kva - cmd_kVA) / cmd_kVA
+                    * mo_charges
+                )
+
     total_aud = (
         (fixed_c + energy_c + demand_c + metering_c) / 100.0
         + length_charge_aud
         + admin_aud
         + rt8_lv_aud
+        + enuc_aud
         - discount_aud
     )
     breakdown = NetworkCostBreakdown(
@@ -542,6 +583,7 @@ def network_annual_cost(
         length_charge_aud=length_charge_aud,
         admin_aud=admin_aud,
         rt8_lv_aud=rt8_lv_aud,
+        enuc_aud=enuc_aud,
         discount_aud=discount_aud,
         total_aud=total_aud,
         peak_demand_used=peak,

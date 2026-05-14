@@ -351,6 +351,7 @@ def compute_cost_stack(
                     assumed_power_factor=standing_data.assumed_power_factor,
                     pricing_zone=pricing_zone,
                     distance_to_substation_km=standing_data.distance_to_substation_km or 0.0,
+                    tni=standing_data.tni,
                 )
                 network_total += tot
                 network_breakdown.append({"fy_end": fy_int, "total_aud": tot})

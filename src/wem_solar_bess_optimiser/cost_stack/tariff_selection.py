@@ -315,6 +315,7 @@ def select_cheapest_tariff(
                 assumed_power_factor=site.assumed_power_factor,
                 pricing_zone=pricing_zone,
                 distance_to_substation_km=site.distance_to_substation_km or 0.0,
+                tni=site.tni,
             )
         except FileNotFoundError:
             try:
@@ -326,6 +327,7 @@ def select_cheapest_tariff(
                     assumed_power_factor=site.assumed_power_factor,
                     pricing_zone=pricing_zone,
                     distance_to_substation_km=site.distance_to_substation_km or 0.0,
+                    tni=site.tni,
                 )
             except Exception as exc2:  # noqa: BLE001
                 candidates.append(

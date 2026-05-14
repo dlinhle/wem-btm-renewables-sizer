@@ -206,15 +206,13 @@ def demand_length_charge_aud(
 
 
 # ---------------------------------------------------------------------------
-# RT7/RT8 administration charges — Table 8.17.
+# RT7/RT8 administration charges — Table 8.17 of the 2025-26 Price List.
 # Flat daily charge in cents/day, tier-banded by chargeable demand.
-# NOTE: these values may be 2024-25 vintage (~89% of the published 2025-26
-# rates per the audit). Refresh against the PDF in a follow-up commit.
 # ---------------------------------------------------------------------------
 
 RT7_RT8_ADMIN_C_PER_DAY: dict[str, float] = {
-    "LT_7000": 5554.558,
-    "GE_7000": 9673.888,
+    "LT_7000": 6215.905,
+    "GE_7000": 10825.698,
 }
 
 
@@ -227,6 +225,31 @@ RT7_RT8_ADMIN_C_PER_DAY: dict[str, float] = {
 
 RT8_LV_FIXED_C_PER_DAY: float = 1294.562
 RT8_LV_VARIABLE_C_PER_KVA_DAY: float = 12.622
+
+
+# ---------------------------------------------------------------------------
+# ENUM (Excess network usage multiplier) — Table 8.25.
+# Applies to RT7, RT8, RT11, TRT1, TRT2, TRT3. The PDF lists seven 3-letter
+# substation codes that carry a higher penalty (mostly Goldfields and
+# regional zone substations); every other TNI uses ENUM = 1.
+# ---------------------------------------------------------------------------
+
+_HIGH_ENUM_SUBSTATIONS: frozenset[str] = frozenset({
+    "ALB", "BKF", "BLD", "BNY", "PCY", "PKS", "WKT",
+})
+
+
+def enum_for_tni(tni: str | None) -> float:
+    """Return the Table 8.25 ENUM factor for a customer TNI.
+
+    The price-list table is keyed by 3-letter substation suffix. TNIs in
+    this codebase are 4-letter strings starting with ``W`` (e.g. ``WALB``);
+    the leading prefix is stripped before lookup.
+    """
+    if not tni:
+        return 1.0
+    suffix = tni[1:] if len(tni) >= 4 and tni[0] in {"W", "T"} else tni
+    return 2.5 if suffix.upper() in _HIGH_ENUM_SUBSTATIONS else 1.0
 
 
 # ---------------------------------------------------------------------------
