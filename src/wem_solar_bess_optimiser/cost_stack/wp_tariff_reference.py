@@ -110,24 +110,55 @@ WEEKEND_TOU: dict[str, tuple[str, ...]] = {
 
 
 # ---------------------------------------------------------------------------
-# Metering charges — `2024 Metering` sheet.
-# Each entry is (small_band_c_per_day, large_band_c_per_day), with the
-# threshold at 50 MWh/year (small when annual ≤ 50, large when annual > 50).
-# Source: workbook `2024 Metering` D-G columns, looked up against the
-# `2024 Metering` M-code → rate map (rows 32+).
+# Metering charges — PDF Tables 8.14 + 8.15 (2025-26 Price List, page 50-52).
+# Total metering = Table 8.14 charge (per reference tariff) + Table 8.15
+# charge (per metering reference service / M-code). Both are c/day per
+# revenue meter.
+#
+# NOTE on M-code selection per RT: the PDF states the applicable metering
+# reference service is defined in Appendix E (a separate ERA document), or
+# may be selected by the retailer. This file keeps a 2-tuple of plausible
+# M-codes per RT plus a 50 MWh small-vs-large band threshold; the threshold
+# is a stand-in until Appendix E is reviewed. See the open audit item
+# tracking the Appendix E lookup. The values in the lookup tables below
+# match the PDF exactly — once Appendix E is decoded, only the selection
+# rule will change, not the per-M-code rates.
 # ---------------------------------------------------------------------------
 
-# M-code → c/day rate (annual MWh threshold = 50 MWh):
-_M_CODE_RATE_C_PER_DAY: dict[str, float] = {
-    "M1":  2.479,  "M2":  2.479,  "M3": 28.293,  "M4": 56.588,
-    "M5": 15.119, "M6": 15.119, "M7": 131.065,
-    "M8":  2.479, "M9":  2.479, "M10": 28.293, "M11": 56.588,
-    "M12": 15.119, "M13": 15.119, "M14": 131.065,
-    "M15": 0.0,  "M17": 680.236, "M18": 15.119,
-    "M19": 680.236, "M20": 15.119,
+# Table 8.14 — per-reference-tariff metering charge (c/revenue-meter/day).
+METER_T814_C_PER_DAY: dict[str, float] = {
+    "RT1": 10.632, "RT2": 11.221, "RT3": 11.055, "RT4": 17.437,
+    "RT5": 19.224, "RT6": 19.224, "RT7": 19.224, "RT8": 19.224,
+    "RT11": 19.224,
+    "RT13": 10.632, "RT14": 11.221, "RT15": 11.055, "RT16": 17.437,
+    "RT17": 19.224, "RT18": 19.224, "RT19": 19.224, "RT20": 19.224,
+    "RT21": 19.224, "RT22": 19.224,
+    "RT34": 11.221, "RT35": 10.632, "RT36": 11.221, "RT37": 10.632,
+    "RT38": 19.224, "RT39": 19.224, "RT40": 19.224, "RT41": 19.224,
 }
 
-# (M-code-when-≤50MWh, M-code-when->50MWh) per tariff.
+# Table 8.15 — per-M-code (metering reference service) charge in c/day.
+# The PDF splits M7 and M14 into SIM (single-element interval module) and
+# AMI (advanced metering infrastructure) variants. AMI is the contemporary
+# default for behind-the-meter sites; the SIM variant applies to legacy
+# installations and is significantly more expensive. Tracking AMI here as
+# the default for "M7" / "M14" with the SIM rate parked alongside.
+METER_T815_C_PER_DAY: dict[str, float] = {
+    "M1":   3.232,  "M2":   3.232,  "M3":  36.891,  "M4":  73.785,
+    "M5":  19.713,  "M6":  19.713,  "M7":   3.232,  "M7-SIM": 170.895,
+    "M8":   3.232,  "M9":   3.232,  "M10": 36.891,  "M11": 73.785,
+    "M12": 19.713,  "M13": 19.713,  "M14":  3.232,  "M14-SIM": 170.895,
+    "M15":  0.000,  "M17": 886.956, "M18": 87.167,
+    "M19": 886.956, "M20": 87.167,
+}
+
+# (M-code-when-≤50MWh, M-code-when->50MWh) per tariff. The 50 MWh threshold
+# is not in the PDF — PDF Appendix E specifies a single metering reference
+# service per RT (or one selected by the retailer). This 2-tuple structure
+# is retained as a stand-in until Appendix E is reviewed; see the open
+# audit item. The per-tariff M-code choices below are the existing
+# pre-refresh values, internally consistent with the workbook the code was
+# originally derived from.
 _METER_MCODE_BY_TARIFF: dict[str, tuple[str, str]] = {
     "RT1": ("M1", "M4"), "RT2": ("M1", "M4"), "RT3": ("M2", "M4"), "RT4": ("M2", "M4"),
     "RT5": ("M5", "M6"), "RT6": ("M3", "M4"), "RT7": ("M5", "M6"), "RT8": ("M3", "M4"),
@@ -138,26 +169,21 @@ _METER_MCODE_BY_TARIFF: dict[str, tuple[str, str]] = {
     "RT34": ("M2", "M4"), "RT35": ("M2", "M4"), "RT36": ("M2", "M4"), "RT37": ("M2", "M4"),
 }
 
-# Per-RT-fixed "Distribution metering Z" component (added on top of the M-code
-# rate). Source: workbook `2024 Metering` column C.
-_METER_RT_FIXED_C_PER_DAY: dict[str, float] = {
-    "RT1": 8.154, "RT2": 8.606, "RT3": 8.478, "RT4": 13.373,
-    "RT5": 14.743, "RT6": 14.743, "RT7": 14.743, "RT8": 14.743, "RT11": 14.743,
-    "RT13": 8.154, "RT14": 8.606, "RT15": 8.478, "RT16": 13.373,
-    "RT17": 14.743, "RT18": 14.743, "RT19": 14.743, "RT20": 14.743,
-    "RT21": 14.743, "RT22": 14.743,
-    "RT34": 8.606, "RT35": 8.154, "RT36": 8.606, "RT37": 8.154,
-}
-
 _ANNUAL_MWH_THRESHOLD = 50.0
 
 
 def metering_c_per_day(tariff: str, annual_mwh: float) -> float:
-    """Daily metering charge in c/day for ``tariff``."""
-    rt_fixed = _METER_RT_FIXED_C_PER_DAY.get(tariff, 0.0)
+    """Daily metering charge in c/day for ``tariff``.
+
+    Per PDF page 50: ``total = Table 8.14[tariff] + Table 8.15[M-code]``.
+    The M-code selection rule (small vs large band by ``annual_mwh``) is
+    a stand-in until Appendix E is reviewed; the per-RT and per-M-code
+    rate values match the PDF exactly.
+    """
+    t814 = METER_T814_C_PER_DAY.get(tariff, 0.0)
     small_code, large_code = _METER_MCODE_BY_TARIFF.get(tariff, ("M4", "M4"))
     code = small_code if annual_mwh <= _ANNUAL_MWH_THRESHOLD else large_code
-    return rt_fixed + _M_CODE_RATE_C_PER_DAY.get(code, 0.0)
+    return t814 + METER_T815_C_PER_DAY.get(code, 0.0)
 
 
 # ---------------------------------------------------------------------------
