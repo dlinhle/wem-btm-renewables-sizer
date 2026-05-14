@@ -63,23 +63,26 @@ def test_voltage_gate(factory_load):
 
 
 def test_peak_kva_bands(factory_load, site_lv):
-    """At 147 kVA peak on LV, the auto-pool eligibility envelope is:
+    """At 147 kVA peak on LV, the business auto-pool eligibility envelope is:
 
       * RT6/RT14 max 1500 kVA → eligible (RT6 is the LV metered-demand tariff)
       * RT5 HV → filtered on voltage
       * RT7/RT8 require min 1000 kVA + zone TNI → filtered
-      * RT34-RT37 unbounded LV (kVA-tiered pricing only) → eligible
+      * RT34/RT36 unbounded LV (kVA-tiered pricing) → eligible
       * RT2 max 1500 kVA → eligible
 
     Tariffs OUTSIDE the auto-selection pool (RT15-RT22 etc.) are filtered
-    with the 'not in standard auto-selection set' reason.
+    either because they're residential (RT15, RT17, RT19, RT21) or not in
+    the standard auto-selection set. RT35 and RT37 are the residential
+    super-off-peak counterparts of RT34/RT36; both filtered as residential.
     """
     elig = {c for c, _ in eligible_tariffs(site_lv, factory_load)}
     # Outside the auto-selection pool — never eligible regardless of size.
-    for code in ("RT15", "RT16", "RT17", "RT18", "RT19", "RT20", "RT21", "RT22"):
-        assert code not in elig, f"{code} should be excluded (not in auto-pool)"
+    for code in ("RT15", "RT16", "RT17", "RT18", "RT19", "RT20", "RT21", "RT22",
+                 "RT35", "RT37"):
+        assert code not in elig, f"{code} should be excluded from business auto-pool"
     # In the auto-pool and meets all envelopes at 147 kVA LV.
-    for code in ("RT2", "RT6", "RT14", "RT34", "RT35", "RT36", "RT37"):
+    for code in ("RT2", "RT6", "RT14", "RT34", "RT36"):
         assert code in elig, f"{code} should be eligible at 147 kVA"
     # RT5 (HV) must NOT be eligible at this LV site.
     assert "RT5" not in elig
@@ -118,10 +121,12 @@ def test_exclude_demand_tariffs(factory_load, site_lv):
     """exclude_demand_tariffs filters out tariffs with metered/contract demand."""
     inclusive = {c for c, _ in eligible_tariffs(site_lv, factory_load)}
     exclusive = {c for c, _ in eligible_tariffs(site_lv, factory_load, exclude_demand_tariffs=True)}
-    # Demand-billed tariffs in the auto-pool at an LV site must be filtered.
-    # RT6 is the LV metered-demand tariff (RT5 is its HV sibling — not
-    # eligible at this LV site regardless of the demand-tariff exclusion).
-    for code in ("RT6", "RT36", "RT37"):
+    # Demand-billed tariffs in the business auto-pool at an LV site must be
+    # filtered. RT6 is the LV metered-demand tariff; RT36 is the LV
+    # super-off-peak demand tariff. RT37 is the residential counterpart of
+    # RT36 (filtered as residential whether or not demand tariffs are
+    # excluded).
+    for code in ("RT6", "RT36"):
         assert code in inclusive
         assert code not in exclusive
     # The factory peaks at 147 kVA, above the 120 kVA cap for every

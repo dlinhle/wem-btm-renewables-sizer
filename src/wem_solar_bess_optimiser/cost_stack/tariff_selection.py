@@ -84,18 +84,16 @@ TARIFF_REGISTRY: dict[str, TariffMeta] = {
     "RT14": TariffMeta("RT14", "Table 8.1", is_residential=False, voltage="LV",
                        max_peak_kva=1500.0, auto_selectable=True,
                        notes="A14 — eligible up to 1500 kVA"),
+    # RT34/RT36 are the BUSINESS super-off-peak TOU tariffs per Appendix E
+    # (A19/A21). Both carry the standard non-residential ≤1500 kVA cap.
+    # RT35/RT37 are the RESIDENTIAL counterparts (A18/A20) — moved below
+    # alongside the other residential entries.
     "RT34": TariffMeta("RT34", "Table 8.3", is_residential=False, voltage="LV",
-                       auto_selectable=True,
-                       notes="A34 LV TOU energy (pricing tiered by kVA)"),
-    "RT35": TariffMeta("RT35", "Table 8.3", is_residential=False, voltage="LV",
-                       auto_selectable=True,
-                       notes="A35 LV TOU energy alt (pricing tiered by kVA)"),
+                       max_peak_kva=1500.0, auto_selectable=True,
+                       notes="A19 super off-peak TOU energy (business) — ≤1500 kVA"),
     "RT36": TariffMeta("RT36", "Table 8.3", is_residential=False, voltage="LV",
-                       has_demand_charge=True, auto_selectable=True,
-                       notes="A36 LV TOU + demand (pricing tiered by kVA)"),
-    "RT37": TariffMeta("RT37", "Table 8.3", is_residential=False, voltage="LV",
-                       has_demand_charge=True, auto_selectable=True,
-                       notes="A37 LV TOU + demand alt (pricing tiered by kVA)"),
+                       max_peak_kva=1500.0, has_demand_charge=True, auto_selectable=True,
+                       notes="A21 super off-peak TOU + demand (business) — ≤1500 kVA"),
     # RT5/RT6 voltage labels: per PDF §5.3 (RT5 = "High voltage metered
     # demand") and §5.4 ("RT6 ... but for customers connected at low voltage")
     # plus Appendix E Table E.1.2 (A5 = HV Demand Exit, A6 = LV Demand Exit).
@@ -125,34 +123,55 @@ TARIFF_REGISTRY: dict[str, TariffMeta] = {
     # Kept for explicit user/override reference. They appear in the
     # candidates list with reason="not in standard auto-selection set" so
     # the report can still show why they were skipped.
+    # Eligibility envelopes for RT13-RT22 + RT35/RT37 are reconciled against
+    # ERA Appendix E and Appendix A Table A.4. Notable corrections:
+    #   - The 120 kVA / 500 kVA caps the registry previously carried for
+    #     RT15-RT22 are NOT in Appendix E. The actual non-residential cap is
+    #     1,500 kVA (same as RT2/RT5/RT6/RT14/RT34/RT36). Residential
+    #     services have no kVA cap and are gated only by residential
+    #     premises + an "AA4/AA5 effective date" grandfather clause.
+    #   - RT15 (C3), RT17 (A12), RT19 (A14), RT21 (A16), RT35 (A18) and
+    #     RT37 (A20) are RESIDENTIAL per Appendix E — was previously marked
+    #     non-residential, which let them pass the residential filter in
+    #     ``is_eligible``. They remain auto_selectable=False so the
+    #     auto-pool only considers non-residential business tariffs.
+    #   - notes strings now follow the Appendix A Table A.4 mapping
+    #     (RT → A-service / C-service) rather than guesses.
     "RT9":  TariffMeta("RT9",  "Table 8.1", is_residential=False, voltage="LV",
-                       max_annual_mwh=15.0, notes="A9 LV unmetered (street furniture)"),
+                       max_annual_mwh=15.0, notes="A9 streetlighting"),
     "RT10": TariffMeta("RT10", "Table 8.1", is_residential=False, voltage="LV",
-                       max_annual_mwh=15.0, notes="A10 LV unmetered (illuminated signage)"),
-    "RT13": TariffMeta("RT13", "Table 8.1", is_residential=False, voltage="LV",
-                       max_annual_mwh=15.0, notes="A13 LV unmetered low-energy"),
-    "RT15": TariffMeta("RT15", "Table 8.1", is_residential=False, voltage="LV",
-                       max_peak_kva=120.0, notes="A15 LV anytime energy (small non-res)"),
+                       max_annual_mwh=15.0, notes="A10 unmetered supply"),
+    "RT13": TariffMeta("RT13", "Table 8.1", is_residential=True, voltage="LV",
+                       notes="C1 anytime energy (residential) bi-directional"),
+    "RT15": TariffMeta("RT15", "Table 8.1", is_residential=True, voltage="LV",
+                       notes="C3 TOU energy (residential) bi-directional — AA4 grandfather"),
     "RT16": TariffMeta("RT16", "Table 8.1", is_residential=False, voltage="LV",
-                       max_peak_kva=120.0, has_demand_charge=True,
-                       notes="A16 LV anytime energy + demand (small non-res)"),
-    "RT17": TariffMeta("RT17", "Table 8.1", is_residential=False, voltage="LV",
-                       max_peak_kva=120.0, notes="A17 LV TOU energy (small non-res)"),
+                       max_peak_kva=1500.0,
+                       notes="C4 TOU energy (business) bi-directional — ≤1500 kVA"),
+    "RT17": TariffMeta("RT17", "Table 8.1", is_residential=True, voltage="LV",
+                       notes="A12 3-part TOU energy (residential) — AA5 grandfather"),
     "RT18": TariffMeta("RT18", "Table 8.1", is_residential=False, voltage="LV",
-                       max_peak_kva=120.0, has_demand_charge=True,
-                       notes="A18 LV TOU + demand (small non-res)"),
-    "RT19": TariffMeta("RT19", "Table 8.2", is_residential=False, voltage="LV",
-                       min_peak_kva=120.0, max_peak_kva=500.0,
+                       max_peak_kva=1500.0,
+                       notes="A13 3-part TOU energy (business) — ≤1500 kVA"),
+    "RT19": TariffMeta("RT19", "Table 8.2", is_residential=True, voltage="LV",
                        has_demand_charge=True,
-                       notes="A19 LV TOU + demand (mid non-res)"),
+                       notes="A14 3-part TOU demand (residential) — AA5 grandfather"),
     "RT20": TariffMeta("RT20", "Table 8.2", is_residential=False, voltage="LV",
-                       min_peak_kva=120.0, max_peak_kva=500.0,
-                       has_demand_charge=True,
-                       notes="A20 LV TOU + demand alt (mid non-res)"),
-    "RT21": TariffMeta("RT21", "Table 8.3", is_residential=False, voltage="LV",
-                       max_peak_kva=120.0, notes="A21 LV super-TOU (small non-res)"),
+                       max_peak_kva=1500.0, has_demand_charge=True,
+                       notes="A15 3-part TOU demand (business) — ≤1500 kVA"),
+    "RT21": TariffMeta("RT21", "Table 8.3", is_residential=True, voltage="LV",
+                       notes="A16 multi-part TOU energy (residential) — AA5 grandfather"),
     "RT22": TariffMeta("RT22", "Table 8.3", is_residential=False, voltage="LV",
-                       max_peak_kva=120.0, notes="A22 LV super-TOU alt"),
+                       max_peak_kva=1500.0,
+                       notes="A17 multi-part TOU energy (business) — ≤1500 kVA"),
+    # Residential super-off-peak TOU tariffs (A18 / A20) — kept out of the
+    # auto-pool by both is_residential=True and auto_selectable=False so the
+    # business cheapest-tariff search never picks them.
+    "RT35": TariffMeta("RT35", "Table 8.3", is_residential=True, voltage="LV",
+                       notes="A18 super off-peak TOU energy (residential)"),
+    "RT37": TariffMeta("RT37", "Table 8.3", is_residential=True, voltage="LV",
+                       has_demand_charge=True,
+                       notes="A20 super off-peak TOU + demand (residential)"),
     # RT38, RT39, RT40, RT41 — specialised utilisation / capacity-declared
     # bands. Skipped because eligibility depends on negotiated capacity
     # which we can't infer from a load profile.
