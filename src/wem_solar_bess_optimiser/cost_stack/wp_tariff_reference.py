@@ -163,16 +163,24 @@ METER_T815_C_PER_DAY: dict[str, float] = {
 # equal to or greater than 50 MWh/a." So the small/large 2-tuple structure
 # below is PDF-correct, not a workbook artefact.
 #
-# Verified against Appendix E Table E.1.2 (small * / large ** column ticks):
-#   RT1 (A1)    M1, M4   ✓    RT5 (A5 HV Demand)  M5, M6   ✓
-#   RT2 (A2)    M1, M4   ✓    RT6 (A6 LV Demand)  M3, M4   ✓
-#   RT3 (A3)    M2, M4   ✓    RT7 (A7 HV CMD)     M5, M6   ✓
-#   RT4 (A4)    M2, M4   ✓    RT8 (A8 LV CMD)     M3, M4   ✓
-#
-# RT11/RT13-RT22 and RT34-RT37 entries below are plausible but NOT verified
-# against Appendix E — the Appendix's A11-A23 reference services do not map
-# 1:1 to the Price List's RT11-RT41, so resolving each needs a section-by-
-# section read of Price List §5 to confirm the underlying reference service.
+# Verified against Appendix E Table E.1.2 (small * / large ** column ticks)
+# using the RT → A/C-service map from Price List Appendix A Table A.4
+# (page 72-73). Every supported RT is now PDF-aligned:
+#   RT1 (A1)   M1, M4    RT11 (B1)  large=M4 only (small undefined)
+#   RT2 (A2)   M1, M4    RT13 (C1)  M8, M11
+#   RT3 (A3)   M2, M4    RT14 (C2)  M8, M11
+#   RT4 (A4)   M2, M4    RT15 (C3)  M9, M11
+#   RT5 (A5)   M5, M6    RT16 (C4)  M9, M11
+#   RT6 (A6)   M3, M4    RT17 (A12) M2, M4
+#   RT7 (A7)   M5, M6    RT18 (A13) M2, M4
+#   RT8 (A8)   M3, M4    RT19 (A14) M2, M4
+#                        RT20 (A15) M2, M4
+#                        RT21 (A16) M2, M4
+#                        RT22 (A17) M2, M4
+#                        RT34 (A19) M5, M6   ← super off-peak: remote read
+#                        RT35 (A18) M5, M6
+#                        RT36 (A21) M5, M6
+#                        RT37 (A20) M5, M6
 _METER_MCODE_BY_TARIFF: dict[str, tuple[str, str]] = {
     "RT1": ("M1", "M4"), "RT2": ("M1", "M4"), "RT3": ("M2", "M4"), "RT4": ("M2", "M4"),
     "RT5": ("M5", "M6"), "RT6": ("M3", "M4"), "RT7": ("M5", "M6"), "RT8": ("M3", "M4"),
@@ -180,7 +188,12 @@ _METER_MCODE_BY_TARIFF: dict[str, tuple[str, str]] = {
     "RT13": ("M8", "M11"), "RT14": ("M8", "M11"), "RT15": ("M9", "M11"), "RT16": ("M9", "M11"),
     "RT17": ("M2", "M4"), "RT18": ("M2", "M4"), "RT19": ("M2", "M4"), "RT20": ("M2", "M4"),
     "RT21": ("M2", "M4"), "RT22": ("M2", "M4"),
-    "RT34": ("M2", "M4"), "RT35": ("M2", "M4"), "RT36": ("M2", "M4"), "RT37": ("M2", "M4"),
+    # RT34-RT37 are super-off-peak TOU tariffs (A18/A19/A20/A21). Appendix E
+    # ticks M5/M6 as their standard service — interval remote-read meters,
+    # which super-off-peak rate structures require. Previously coded as the
+    # generic manual-read TOU default (M2/M4), under-billing small-band
+    # metering by ~$60/yr and over-billing large-band by ~$197/yr per meter.
+    "RT34": ("M5", "M6"), "RT35": ("M5", "M6"), "RT36": ("M5", "M6"), "RT37": ("M5", "M6"),
 }
 
 _ANNUAL_MWH_THRESHOLD = 50.0
