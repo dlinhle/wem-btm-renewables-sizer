@@ -223,13 +223,13 @@ def build_component_rows(res, total_kwh: float) -> list[tuple[str, float, float,
     """
     components: list[tuple[str, float]] = [
         ("Energy", res.energy_aud),
+        ("Greenpower", res.renewable_product_aud),
         ("Network", res.network_aud),
-        ("IRCR (capacity)", res.ircr_aud),
-        ("ESS", res.ess_aud),
+        ("Mandatory LGC", res.lgc_aud),
+        ("Mandatory STC", res.stc_aud),
+        ("Reserve capacity", res.ircr_aud),
+        ("AEMO essential system services (ancillary services)", res.ess_aud),
         ("Market fees", res.market_fees_aud),
-        ("LGC pass-through", res.lgc_aud),
-        ("STC pass-through", res.stc_aud),
-        ("Renewable product", res.renewable_product_aud),
         ("Export revenue (−)", -res.export_revenue_aud),
     ]
     total = res.total_aud
