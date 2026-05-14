@@ -1,0 +1,459 @@
+"""High-level Python API.
+
+This module exposes a small, stable surface intended for both human callers
+and AI agents wrapping the package as a tool. Internal modules can be rewired;
+this surface should change only with deprecation cycles.
+
+Functions return plain dataclasses (or dicts when used from
+:mod:`wem_solar_bess_optimiser.cli`) so they serialise cleanly to JSON.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Optional
+
+import pandas as pd
+
+from .cost_stack.stack import compute_cost_stack as _compute_cost_stack
+from .cost_stack.tariff_selection import (
+    TariffSelectionResult,
+    select_cheapest_tariff as _select_cheapest_tariff,
+    summarise_load,
+)
+from .cost_stack.yaml_loader import load_cost_stack
+from .domain.types import (
+    BESSConfig,
+    FinanceConfig,
+    OptimiserConfig,
+    SiteStandingData,
+    SolarConfig,
+)
+from .io.exporters import (
+    build_assumptions_block as _build_assumptions_block,
+    export_bundle as _export_bundle,
+)
+from .io.nem12 import net_from_nmi, parse_nem12
+from .io.timeseries import check_coverage, load_csv as _load_csv, select_most_recent_12_months
+from .optimiser.sweep import run_sweep as _run_sweep
+from .optimiser.year1 import evaluate_year1 as _evaluate_year1
+from .solar.profile import (
+    helioscope_profile,
+    list_helioscope_azimuths,
+    list_user_solar_profiles,
+    synthetic_profile,
+    user_solar_profile,
+)
+from .utils.calendar_map import build_calendar_map
+from .utils.intervals import fy_end_for
+
+
+__all__ = [
+    "load_profile",
+    "select_tariff",
+    "compute_cost_stack",
+    "run_sizing_sweep",
+    "DEFAULT_COST_STACK_YAML",
+    "Year1Summary",
+    "CostStackSummary",
+    "SweepSummary",
+    "TariffSelectionResult",
+]
+
+
+DEFAULT_COST_STACK_YAML = (
+    Path(__file__).parent / "data" / "cost_stack_template.yaml"
+)
+
+
+# ---------------------------------------------------------------------------
+# Result dataclasses (JSON-friendly)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class CostStackSummary:
+    tariff: str
+    total_aud: float
+    avg_aud_per_kwh: float
+    components: dict[str, float]
+    avg_components_aud_per_kwh: dict[str, float]
+    total_load_kwh: float
+    days: int
+
+
+@dataclass
+class Year1Summary:
+    solar_dc_kw: float
+    bess_kwh: float
+    bess_kw: float
+    tariff: str
+    baseline_cost_aud: float
+    with_system_cost_aud: float
+    savings_aud: float
+    renewable_pct: float
+    ircr_capacity_mw: float
+    annual_solar_kwh: float
+    annual_bess_throughput_kwh: float
+    bess_cycles: float
+    dispatch_strategy: str
+
+
+@dataclass
+class ConfigSummary:
+    solar_dc_kw: float
+    bess_kwh: float
+    bess_kw: float
+    tariff: str
+    ircr_capacity_mw: float
+    savings_year1_aud: float
+    renewable_pct_year1: float
+    capex_aud: float
+    npv_aud: float
+    irr_pct: Optional[float]
+    payback_years: Optional[float]
+
+
+@dataclass
+class SweepSummary:
+    n_configs: int
+    project_life_years: int
+    best: ConfigSummary
+    configs: list[ConfigSummary]
+    export_paths: dict[str, str]
+
+
+# ---------------------------------------------------------------------------
+# Profile ingestion
+# ---------------------------------------------------------------------------
+
+
+def load_profile(
+    path: str | Path,
+    nmi: Optional[str] = None,
+) -> pd.Series:
+    """Load a 30-min kWh load profile from CSV or NEM12.
+
+    Routing is by content sniff first (the AEMO standard NEM12 header is
+    ``100,NEM12,...``), with extension as the fallback. NEM12 files often
+    arrive with a ``.csv`` extension from various billing portals, so don't
+    rely on the suffix alone. The most recent 12 contiguous months are
+    returned. ``nmi`` is required when a NEM12 file contains more than one NMI.
+
+    Provenance is stashed on ``series.attrs`` (``source_path``, ``source_type``,
+    ``nmi`` for NEM12, ``available_nmis``) so downstream callers — especially
+    the report exporter — can surface where the data came from.
+    """
+    path = Path(path)
+    attrs: dict[str, Any] = {"source_path": str(path)}
+    is_nem12 = path.suffix.lower() in {".dat", ".nem12"}
+    if not is_nem12:
+        # Content sniff: NEM12 file starts with a 100 record, often comma-prefixed.
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as fh:
+                first = fh.readline().strip()
+            if first.startswith("100,NEM12") or first.startswith("100,NEM13"):
+                is_nem12 = True
+        except OSError:
+            pass
+    if is_nem12:
+        blocks = parse_nem12(path)
+        nmis = sorted({k[0] for k in blocks.keys()})
+        if not nmis:
+            raise ValueError(f"No NMI data found in NEM12 file {path}")
+        target_nmi = nmi or nmis[0]
+        if target_nmi not in nmis:
+            raise KeyError(f"NMI {target_nmi!r} not in file (found {nmis})")
+        df = net_from_nmi(blocks, target_nmi)
+        suffixes = sorted({k[1] for k in blocks.keys() if k[0] == target_nmi})
+        attrs.update({
+            "source_type": "NEM12",
+            "nmi": target_nmi,
+            "available_nmis": nmis,
+            "channel_suffixes": suffixes,
+            "parser": "nemreader",
+        })
+    else:
+        df = _load_csv(path)
+        attrs["source_type"] = "CSV"
+    check_coverage(df)
+    df = select_most_recent_12_months(df)
+    series = df["kWh"]
+    series.attrs.update(attrs)
+    return series
+
+
+# ---------------------------------------------------------------------------
+# Tariff selection
+# ---------------------------------------------------------------------------
+
+
+def select_tariff(
+    load: pd.Series,
+    voltage: Literal["LV", "HV"] = "LV",
+    power_factor: float = 0.95,
+    fy_end: Optional[int] = None,
+    exclude_demand_tariffs: bool = False,
+    include_rt5_rt6: bool = True,
+) -> TariffSelectionResult:
+    """Pick the cheapest non-residential network tariff the load qualifies for.
+
+    Set ``exclude_demand_tariffs=True`` to restrict to tariffs that do not bill
+    metered or contract demand. Set ``include_rt5_rt6=False`` to exclude the
+    RT5/RT6 metered demand tariffs — recommended when the load is forecast or
+    synthesised rather than real interval metering.
+    """
+    site = SiteStandingData(
+        tni="WMUR", voltage=voltage, assumed_power_factor=power_factor,
+    )
+    # Use the FY containing the LATEST interval — that's the price-list year
+    # most relevant for forward-looking sizing decisions, and it avoids the
+    # selector defaulting to its fallback tariff when the earliest FY in the
+    # load predates the vendored price list.
+    fy = fy_end if fy_end is not None else fy_end_for(load.index[-1])
+    return _select_cheapest_tariff(
+        load, site, fy_end=fy,
+        exclude_demand_tariffs=exclude_demand_tariffs,
+        include_rt5_rt6=include_rt5_rt6,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Cost stack
+# ---------------------------------------------------------------------------
+
+
+def compute_cost_stack(
+    load: pd.Series,
+    tariff: Optional[str] = None,
+    yaml_path: str | Path = DEFAULT_COST_STACK_YAML,
+    voltage: Literal["LV", "HV"] = "LV",
+    power_factor: float = 0.95,
+    exclude_demand_tariffs: bool = False,
+    include_rt5_rt6: bool = True,
+) -> CostStackSummary:
+    """Compute the full grid-import cost stack.
+
+    When ``tariff`` is ``None`` the cheapest eligible non-residential tariff
+    is auto-selected (respecting ``exclude_demand_tariffs`` and ``include_rt5_rt6``).
+    """
+    site = SiteStandingData(
+        tni="WMUR", voltage=voltage, assumed_power_factor=power_factor,
+    )
+    cost_inputs = load_cost_stack(yaml_path)
+    if tariff is None:
+        sel = _select_cheapest_tariff(
+            load, site, fy_end=fy_end_for(load.index[-1]),
+            exclude_demand_tariffs=exclude_demand_tariffs,
+            include_rt5_rt6=include_rt5_rt6,
+        )
+        tariff = sel.chosen or "RT36"
+    res = _compute_cost_stack(load, site, cost_inputs, tariff=tariff)
+    total_kwh = float(load.sum())
+    components = {
+        "energy": res.energy_aud,
+        "network": res.network_aud,
+        "ircr": res.ircr_aud,
+        "ess": res.ess_aud,
+        "market_fees": res.market_fees_aud,
+        "lgc": res.lgc_aud,
+        "stc": res.stc_aud,
+        "renewable_product": res.renewable_product_aud,
+        "export_revenue": -res.export_revenue_aud,
+    }
+    return CostStackSummary(
+        tariff=tariff,
+        total_aud=res.total_aud,
+        avg_aud_per_kwh=res.total_aud / max(total_kwh, 1e-9),
+        components=components,
+        avg_components_aud_per_kwh={
+            k: v / max(total_kwh, 1e-9) for k, v in components.items()
+        },
+        total_load_kwh=total_kwh,
+        days=(load.index.max() - load.index.min()).days + 1,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Sizing sweep
+# ---------------------------------------------------------------------------
+
+
+def run_sizing_sweep(
+    load: pd.Series,
+    solar_kw_range: tuple[float, float, float] = (0.0, 500.0, 50.0),
+    bess_kwh_range: tuple[float, float, float] = (0.0, 500.0, 50.0),
+    project_life_years: int = 20,
+    tariff: Optional[str] = None,
+    yaml_path: str | Path = DEFAULT_COST_STACK_YAML,
+    voltage: Literal["LV", "HV"] = "LV",
+    power_factor: float = 0.95,
+    sizing_dispatch: Literal["rule", "lp"] = "rule",
+    project_start: Optional[pd.Timestamp] = None,
+    output_dir: Optional[Path] = None,
+    exclude_demand_tariffs: bool = False,
+    include_rt5_rt6: bool = True,
+    load_path: Optional[str | Path] = None,
+    solar_azimuth_deg: Optional[int] = 0,
+    solar_profile_path: Optional[str | Path] = None,
+    solar_profile_base_kwp: float = 100.0,
+    coupling: Literal["AC", "DC"] = "AC",
+    workers: int = 1,
+) -> SweepSummary:
+    """Run a sweep over ``(solar_kw, bess_kwh)`` and return JSON-friendly results.
+
+    If ``output_dir`` is provided, write CSV/HTML/PDF + calendar_map.csv there.
+
+    ``workers`` controls process-level parallelism over the sweep grid. ``1`` (default)
+    runs serially; values > 1 use a ``ProcessPoolExecutor`` with that many workers.
+    Each cell is independent, so wall-clock scales near-linearly up to physical cores.
+    """
+    site = SiteStandingData(
+        tni="WMUR", voltage=voltage, assumed_power_factor=power_factor,
+    )
+    cost_inputs = load_cost_stack(yaml_path)
+    sel: Optional[TariffSelectionResult] = None
+    if tariff is None:
+        sel = _select_cheapest_tariff(
+            load, site, fy_end=fy_end_for(load.index[-1]),
+            exclude_demand_tariffs=exclude_demand_tariffs,
+            include_rt5_rt6=include_rt5_rt6,
+        )
+        tariff = sel.chosen or "RT36"
+    else:
+        # Caller pinned the tariff — still run the selector so the exporter
+        # has the alternatives table to display alongside.
+        try:
+            sel = _select_cheapest_tariff(
+                load, site, fy_end=fy_end_for(load.index[-1]),
+                exclude_demand_tariffs=exclude_demand_tariffs,
+            )
+        except Exception:  # noqa: BLE001
+            sel = None
+    # Source priority for the solar profile:
+    #   1. User-supplied CSV (e.g. inputs/solar_profiles/foo.csv)
+    #   2. Azimuth-keyed Helioscope CSV under solar_base_data/<azimuth>/
+    #   3. Synthetic half-sine fallback (1650 kWh/kWp)
+    solar_profile_source = "synthetic"
+    solar_annual_kwh_per_kw = 1650.0
+    solar_az_used: Optional[int] = None
+    solar_user_file: Optional[str] = None
+    if solar_profile_path:
+        try:
+            solar_prof = user_solar_profile(
+                solar_profile_path,
+                target_index=load.index,
+                base_kwp=float(solar_profile_base_kwp),
+            )
+            solar_profile_source = f"user_csv:{Path(solar_profile_path).name}"
+            solar_annual_kwh_per_kw = float(solar_prof.sum())
+            solar_user_file = str(solar_profile_path)
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(
+                f"Solar profile file not found: {solar_profile_path}"
+            ) from exc
+    elif solar_azimuth_deg is not None and list_helioscope_azimuths():
+        try:
+            solar_prof = helioscope_profile(int(solar_azimuth_deg), target_index=load.index)
+            solar_profile_source = (
+                f"helioscope_azimuth_{solar_prof.attrs.get('azimuth_used', solar_azimuth_deg)}"
+            )
+            solar_annual_kwh_per_kw = float(solar_prof.sum())
+            solar_az_used = int(solar_prof.attrs.get("azimuth_used", solar_azimuth_deg))
+        except FileNotFoundError:
+            solar_prof = synthetic_profile(load.index, annual_kwh_per_kw=1650.0)
+    else:
+        solar_prof = synthetic_profile(load.index, annual_kwh_per_kw=1650.0)
+    if project_start is None:
+        project_start = pd.Timestamp(load.index[0]).normalize()
+    opt = OptimiserConfig(
+        solar_kw_range=solar_kw_range,
+        bess_kwh_range=bess_kwh_range,
+        sizing_dispatch=sizing_dispatch,
+    )
+    fin = FinanceConfig(project_life_years=project_life_years)
+    sweep = _run_sweep(
+        opt, load, solar_prof, site, cost_inputs, fin,
+        project_start=project_start, tariff=tariff,
+        coupling=coupling,
+        workers=workers,
+    )
+    sweep.tariff_selection = sel
+    configs = [_cfg_to_summary(c) for c in sweep.configs]
+    best = _cfg_to_summary(sweep.best_by_objective)
+    paths: dict[str, str] = {}
+    if output_dir is not None:
+        cmap = build_calendar_map(
+            load.index, project_start, project_start + pd.DateOffset(years=1)
+        )
+        assumptions = _build_assumptions_block(
+            load_path=load_path,
+            load_metadata={
+                "annual_mwh": float(load.sum() / 1000.0),
+                "interval_count": int(len(load)),
+                "interval_minutes": 30,
+                "first_interval": str(load.index[0]),
+                "last_interval": str(load.index[-1]),
+                **{k: v for k, v in load.attrs.items()
+                   if k in ("source_type", "nmi", "available_nmis",
+                            "channel_suffixes", "parser", "source_path")},
+            },
+            site=site,
+            finance=fin,
+            optimiser=opt,
+            cost_inputs=cost_inputs,
+            tariff=tariff,
+            solar_profile_source=solar_profile_source,
+            solar_annual_kwh_per_kw=solar_annual_kwh_per_kw,
+            extra=_solar_extra(solar_azimuth_deg, solar_az_used, solar_user_file,
+                               solar_profile_base_kwp),
+            include_rt5_rt6=include_rt5_rt6,
+            exclude_demand_tariffs=exclude_demand_tariffs,
+        )
+        wrote = _export_bundle(
+            output_dir, sweep, project_start,
+            calendar_map=cmap, assumptions=assumptions,
+        )
+        paths = {k: str(v) for k, v in wrote.items()}
+    return SweepSummary(
+        n_configs=len(configs),
+        project_life_years=project_life_years,
+        best=best,
+        configs=configs,
+        export_paths=paths,
+    )
+
+
+def _solar_extra(
+    requested: Optional[int],
+    used: Optional[int],
+    user_file: Optional[str],
+    base_kwp: float,
+) -> Optional[dict[str, Any]]:
+    if user_file:
+        return {
+            "solar_profile_file": user_file,
+            "solar_profile_base_kwp": float(base_kwp),
+        }
+    if used is not None:
+        return {
+            "solar_azimuth_deg_requested": int(requested) if requested is not None else None,
+            "solar_azimuth_deg_used": int(used),
+        }
+    return None
+
+
+def _cfg_to_summary(cfg) -> ConfigSummary:
+    return ConfigSummary(
+        solar_dc_kw=cfg.year1.solar.dc_kw,
+        bess_kwh=cfg.year1.bess.energy_kwh,
+        bess_kw=cfg.year1.bess.power_kw,
+        tariff=cfg.year1.tariff,
+        ircr_capacity_mw=cfg.year1.ircr_capacity_mw,
+        savings_year1_aud=cfg.year1.savings_year1,
+        renewable_pct_year1=cfg.year1.renewable_penetration_year1,
+        capex_aud=cfg.capex_aud,
+        npv_aud=cfg.npv_aud,
+        irr_pct=(cfg.irr * 100) if cfg.irr is not None else None,
+        payback_years=cfg.payback_years,
+    )

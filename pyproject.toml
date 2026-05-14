@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wem_solar_bess_optimiser"
+version = "0.1.0"
+description = "Solar + BESS sizing optimiser for the WEM (SWIS) — see SPEC.md"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "wem-solar-bess-optimiser contributors" }]
+dependencies = [
+    "textual>=0.60",
+    "rich>=13",
+    "pandas>=2.0",
+    "numpy>=1.26",
+    "linopy>=0.3",
+    "pyarrow>=14",
+    "scipy>=1.11",
+    "httpx>=0.27",
+    "pydantic>=2.5",
+    "pyyaml>=6.0",
+    "ruamel.yaml>=0.18",
+    "reportlab>=4.0",
+    "jinja2>=3.1",
+    "plotly>=5.20",
+    "matplotlib>=3.8",
+    "numpy-financial>=1.0",
+    "nemreader>=1.0",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-asyncio>=0.23", "hypothesis>=6"]
+
+[project.scripts]
+wem-optimiser = "wem_solar_bess_optimiser.tui.app:main"
+wem-yaml-editor = "wem_solar_bess_optimiser.tui_yaml.app:main"
+wem-cost-stack = "wem_solar_bess_optimiser.tui_cost_stack.app:main"
+wem-sizer = "wem_solar_bess_optimiser.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+wem_solar_bess_optimiser = ["data/*.yaml", "data/examples/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

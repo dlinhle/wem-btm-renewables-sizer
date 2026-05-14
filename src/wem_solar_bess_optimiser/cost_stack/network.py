@@ -1,0 +1,524 @@
+"""Network charges from vendored Western Power 2025/26 price list.
+
+SPEC §5.1, §10A, §11.
+
+This module is a **self-contained** network-charges calculator that reads the
+vendored ``data/price_lists/<FY>/`` outputs. The spec (§10A.3, §11.1) envisages
+wrapping the upstream ``wp_tariff_calculator`` package. The upstream is not
+available in this environment, so we implement the equivalent calculation
+locally against the same vendored tables. The interface below mirrors the
+shape the spec expects (per-FY context manager, ``network_annual_cost``).
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any, Iterator
+
+import pandas as pd
+
+from .. import ACTIVE_FY_PRICE_LIST
+
+_DATA_ROOT = Path(__file__).parent.parent / "data" / "price_lists"
+_CURRENT_FY: str = ACTIVE_FY_PRICE_LIST
+
+
+def fy_dir(fy: str | None = None) -> Path:
+    return _DATA_ROOT / (fy or _CURRENT_FY)
+
+
+@contextlib.contextmanager
+def use_price_list_fy(fy_end: int) -> Iterator[None]:
+    """Context manager redirecting subsequent calculations to a specific FY.
+
+    fy_end=2026 -> directory ``2025-26``.
+    """
+    global _CURRENT_FY
+    prev = _CURRENT_FY
+    _CURRENT_FY = f"{fy_end - 1}-{str(fy_end)[-2:]}"
+    try:
+        yield
+    finally:
+        _CURRENT_FY = prev
+
+
+def load_tables(fy: str | None = None) -> dict[str, Any]:
+    """Return the parsed tables.json for the active (or specified) FY."""
+    p = fy_dir(fy) / "tables.json"
+    if not p.exists():
+        raise FileNotFoundError(
+            f"Vendored price list missing: {p}. Run "
+            f"`python -m wem_solar_bess_optimiser.data.price_refresh` first."
+        )
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def tariff_to_table(fy: str | None = None) -> dict[str, str]:
+    p = fy_dir(fy) / "tariff_to_table_mapping.json"
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+@dataclass
+class TariffRates:
+    """Resolved per-component rates for one tariff (cents per unit)."""
+
+    tariff: str
+    table_id: str
+    fixed_c_per_day: float | None
+    flat_c_per_kwh: float | None
+    on_peak_c_per_kwh: float | None
+    shoulder_c_per_kwh: float | None
+    off_peak_c_per_kwh: float | None
+    overnight_c_per_kwh: float | None
+    super_off_peak_c_per_kwh: float | None
+    demand_c_per_kva_day: float | None
+    raw_headers: list[str]
+    raw_units: list[str]
+    raw_row: list[Any]
+
+
+def _f(v: Any) -> float | None:
+    if v is None:
+        return None
+    if isinstance(v, str):
+        s = v.strip()
+        if s in ("", "-", "- ", " - "):
+            return None
+        try:
+            return float(s)
+        except ValueError:
+            return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    return None
+
+
+def get_tariff_rates(tariff: str, fy: str | None = None) -> TariffRates:
+    """Return the rates for ``tariff`` (e.g. ``"RT5"``) for the active FY.
+
+    For tariffs in Table 8.1 (RT1-RT18), this pulls the named row's fixed +
+    energy charges. For RT5 (Table 8.9) we return the first-tier fixed +
+    demand rate (since RT5 is a stepped demand tariff). The optimiser uses
+    these for back-of-envelope marginal-cost weighting; the per-month
+    network cost is computed by :func:`network_annual_cost`.
+    """
+    tables = load_tables(fy)
+    mapping = tariff_to_table(fy)
+    if tariff not in mapping:
+        raise KeyError(f"Tariff {tariff} not found in vendored price list")
+    table_id = mapping[tariff]
+    tbl = tables[table_id]
+    headers = [str(h or "").lower() for h in tbl["headers"]]
+    units = [str(u or "").lower() for u in tbl["units"]]
+    # Find the row whose first cell == tariff code (case-insensitive)
+    row: list[Any] | None = None
+    for r in tbl["rows"]:
+        if isinstance(r[0], str) and r[0].strip().upper() == tariff.upper():
+            row = r
+            break
+    if row is None:
+        # Table 8.9-8.11 are demand-stepped; pick the first data row of the tariff section.
+        row = tbl["rows"][0]
+
+    def _col(name: str) -> float | None:
+        for i, h in enumerate(headers):
+            if name in h:
+                return _f(row[i])
+        return None
+
+    def _demand_rate() -> float | None:
+        """Find the c/kVA/day (or c/kW/day) rate column.
+
+        Western Power uses several column titles for the same concept:
+          * Table 8.2/8.3: ``"Demand charge"``
+          * Table 8.6:     ``"Demand On-peak"``
+          * Table 8.9/8.10: ``"Demand (in excess of lower threshold)"``
+          * Table 8.11:    ``"Demand below 7MVA"`` (zone-specific)
+        We accept any header containing ``"demand"`` whose unit is per-kW/kVA
+        and that isn't the threshold-label column.
+        """
+        for i, h in enumerate(headers):
+            if "demand" not in h:
+                continue
+            if "lower to upper" in h:  # threshold-label column in 8.9/8.10
+                continue
+            unit = units[i] if i < len(units) else ""
+            if "kva" in unit or "kw" in unit:
+                v = _f(row[i])
+                if v is not None:
+                    return v
+        return None
+
+    return TariffRates(
+        tariff=tariff,
+        table_id=table_id,
+        fixed_c_per_day=_col("fixed charge") or _col("fixed price"),
+        flat_c_per_kwh=_col("flat energy"),
+        on_peak_c_per_kwh=_col("on-peak energy") or _col("on-peak"),
+        shoulder_c_per_kwh=_col("shoulder energy") or _col("shoulder"),
+        off_peak_c_per_kwh=_col("off-peak energy") or _col("off-peak"),
+        overnight_c_per_kwh=_col("overnight energy") or _col("overnight"),
+        super_off_peak_c_per_kwh=_col("super off-peak") or _col("super-off-peak"),
+        demand_c_per_kva_day=_demand_rate(),
+        raw_headers=tbl["headers"],
+        raw_units=tbl["units"],
+        raw_row=row,
+    )
+
+
+# ---- TOU classification --------------------------------------------------
+#
+# Per-tariff TOU windows live in :mod:`wp_tariff_reference`. The helpers below
+# pull a band label for any given timestamp + tariff. Five bands are supported
+# (on_peak / shoulder / off_peak / overnight / super_off_peak / anytime).
+
+from . import wp_tariff_reference as _wp
+
+
+def classify_tou(ts: pd.Timestamp, tariff: str | None = None) -> str:
+    """Return the TOU band for ``ts`` under ``tariff``.
+
+    When ``tariff`` is None, falls back to the simplified RT5-style weekday
+    15:00–21:00 = on_peak / else off_peak.
+    """
+    if tariff:
+        is_weekend = ts.dayofweek >= 5
+        table = _wp.WEEKEND_TOU.get(tariff) if is_weekend else _wp.WEEKDAY_TOU.get(tariff)
+        if table is not None:
+            return table[ts.hour]
+    # Fallback (legacy default)
+    if ts.dayofweek >= 5:
+        return "off_peak"
+    if 15 <= ts.hour < 21:
+        return "on_peak"
+    return "off_peak"
+
+
+# ---- Tiered demand-rate helpers -----------------------------------------
+
+
+@dataclass
+class DemandTier:
+    """One row of a kVA-banded demand table (RT5/RT6/RT7/RT8)."""
+
+    lower_kva: float           # inclusive
+    upper_kva: float           # exclusive (use math.inf for the top tier)
+    fixed_c_per_day: float
+    demand_c_per_kva_day: float
+    raw_band_label: str        # original "0 to 300" etc.
+
+
+def _parse_band_label(label: str) -> tuple[float, float]:
+    """Parse a 'A to B' band label into (lower, upper) kVA."""
+    import math as _m
+    txt = str(label).lower()
+    if " to " in txt:
+        a, b = txt.split(" to ", 1)
+        try:
+            return float(a.strip()), float(b.strip())
+        except ValueError:
+            return 0.0, _m.inf
+    return 0.0, _m.inf
+
+
+def get_tariff_tiers(tariff: str, fy: str | None = None) -> list[DemandTier]:
+    """Return the kVA-banded tiers for tariffs that use them (RT5/RT6/RT7/RT8).
+
+    For non-tiered tariffs returns a single synthetic tier covering all kVA.
+    Headers are sniffed by name so the function works against the existing
+    vendored ``tables.json`` without further price-list manipulation.
+    """
+    import math as _m
+    tables = load_tables(fy)
+    mapping = tariff_to_table(fy)
+    if tariff not in mapping:
+        raise KeyError(f"Tariff {tariff} not found in vendored price list")
+    table_id = mapping[tariff]
+    tbl = tables[table_id]
+    headers = [str(h or "").lower() for h in tbl["headers"]]
+    units = [str(u or "").lower() for u in tbl["units"]]
+
+    # Column indexes
+    def _idx(predicate) -> int | None:
+        for i, h in enumerate(headers):
+            if predicate(h, units[i] if i < len(units) else ""):
+                return i
+        return None
+
+    fixed_i = _idx(lambda h, u: "fixed charge" in h)
+    band_i = _idx(lambda h, u: "lower to upper" in h)
+    demand_i = _idx(lambda h, u: "demand" in h and "lower to upper" not in h
+                    and ("kva" in u or "kw" in u))
+
+    if band_i is None or demand_i is None:
+        # Non-tiered tariff — find the row matching this tariff code.
+        row: list[Any] | None = None
+        for r in tbl["rows"]:
+            if isinstance(r[0], str) and r[0].strip().upper() == tariff.upper():
+                row = r
+                break
+        if row is None:
+            row = tbl["rows"][0]
+        return [DemandTier(
+            lower_kva=0.0, upper_kva=_m.inf,
+            fixed_c_per_day=_f(row[fixed_i]) if fixed_i is not None else 0.0,
+            demand_c_per_kva_day=(_f(row[demand_i]) if demand_i is not None else None) or 0.0,
+            raw_band_label="all",
+        )]
+
+    tiers: list[DemandTier] = []
+    for row in tbl["rows"]:
+        if row[band_i] is None or str(row[band_i]).strip() in ("", "-"):
+            continue
+        lower, upper = _parse_band_label(row[band_i])
+        tiers.append(DemandTier(
+            lower_kva=lower,
+            upper_kva=upper if upper > lower else _m.inf,
+            fixed_c_per_day=_f(row[fixed_i]) or 0.0,
+            demand_c_per_kva_day=_f(row[demand_i]) or 0.0,
+            raw_band_label=str(row[band_i]),
+        ))
+    return tiers or [DemandTier(0.0, _m.inf, 0.0, 0.0, "fallback")]
+
+
+def pick_demand_tier(tiers: list[DemandTier], peak_kva: float) -> DemandTier:
+    """Pick the tier whose [lower, upper) band contains ``peak_kva``."""
+    for t in tiers:
+        if t.lower_kva <= peak_kva < t.upper_kva:
+            return t
+    # If peak exceeds the largest tier, fall back to the last tier so the
+    # bill keeps computing rather than raising.
+    return tiers[-1]
+
+
+# ---- Demand basis --------------------------------------------------------
+
+
+def _compute_demand_basis_kva(
+    kwh: pd.Series, basis: str, tariff: str, pf: float,
+) -> tuple[float, float]:
+    """Return (peak_kva, off_peak_fraction) used for demand + DF calculations.
+
+    The off_peak_fraction is the share of import energy in the tariff's
+    'off_peak' bucket (relevant for RT5/RT6 Discount Factor).
+    """
+    kw = kwh * 2.0
+    kva = kw / pf
+    if basis == "annual_max":
+        peak_kva = float(kva.max())
+    elif basis == "monthly_on_peak_max":
+        labels = pd.Series([classify_tou(t, tariff) for t in kva.index], index=kva.index)
+        on_peak_kva = kva.where(labels == "on_peak", 0.0)
+        monthly_max = on_peak_kva.groupby([on_peak_kva.index.year, on_peak_kva.index.month]).max()
+        peak_kva = float(monthly_max.mean()) if len(monthly_max) else 0.0
+    elif basis == "none":
+        peak_kva = 0.0
+    else:  # monthly_max
+        monthly_max = kva.groupby([kva.index.year, kva.index.month]).max()
+        peak_kva = float(monthly_max.mean()) if len(monthly_max) else 0.0
+    # Off-peak fraction by TOU label (always uses tariff's TOU table when known)
+    labels = pd.Series([classify_tou(t, tariff) for t in kwh.index], index=kwh.index)
+    total = float(kwh.sum())
+    off_kwh = float(kwh[labels == "off_peak"].sum())
+    off_frac = (off_kwh / total) if total > 0 else 0.0
+    return peak_kva, off_frac
+
+
+# ---- Annual cost -------------------------------------------------------------
+
+@dataclass
+class NetworkCostBreakdown:
+    fy_end: int
+    tariff: str
+    days: int
+    fixed_aud: float
+    energy_aud: float
+    demand_aud: float
+    metering_aud: float
+    length_charge_aud: float
+    discount_aud: float          # signed: positive number → reduction
+    total_aud: float
+    peak_kva_used: float
+    tier_band: str
+    rates: TariffRates           # legacy first-tier view
+
+
+def _tou_energy_cost_c(
+    kwh: pd.Series, tariff: str,
+    on_peak_rate: float, shoulder_rate: float, off_peak_rate: float,
+    overnight_rate: float, super_off_peak_rate: float, anytime_rate: float,
+) -> float:
+    """Compute total energy charge in cents using per-tariff TOU classification."""
+    labels = pd.Series([classify_tou(t, tariff) for t in kwh.index], index=kwh.index)
+    bands = {
+        "on_peak": on_peak_rate,
+        "shoulder": shoulder_rate,
+        "off_peak": off_peak_rate,
+        "overnight": overnight_rate,
+        "super_off_peak": super_off_peak_rate,
+        "anytime": anytime_rate,
+    }
+    cents = 0.0
+    for band, rate in bands.items():
+        if rate is None or rate == 0:
+            continue
+        cents += float(kwh[labels == band].sum() * rate)
+    return cents
+
+
+def network_annual_cost(
+    import_df_for_fy: pd.DataFrame,
+    tariff: str,
+    fy_end: int,
+    cmd_kVA: float | None = None,
+    assumed_power_factor: float = 0.95,
+    pricing_zone: str | None = None,
+    distance_to_substation_km: float = 0.0,
+) -> tuple[float, NetworkCostBreakdown]:
+    """Compute network cost for one FY of 30-min import data.
+
+    Mirrors the workbook calculator's mechanics:
+      * Walks the kVA tier ladder for tiered tariffs (RT5/RT6/RT7/RT8) — picks
+        the right tier's fixed charge AND uses the tier's marginal demand
+        rate against the kVA above the tier's lower threshold.
+      * Demand basis per tariff (annual_max / monthly_max / monthly_on_peak_max).
+      * Per-tariff 5-band TOU classification (on_peak / shoulder / off_peak /
+        overnight / super_off_peak / anytime).
+      * Adds a daily metering charge per ``2024 Metering`` (50 MWh threshold).
+      * Adds distance-based length charge for RT5/6/7/8 above 1000 kVA.
+      * Applies the RT5/RT6 Discount Factor (0.30 × off_peak_fraction with
+        linear fade between 1000 and 1500 kVA).
+
+    ``import_df_for_fy`` must have a DatetimeIndex and a ``kWh`` column.
+    """
+    if "kWh" not in import_df_for_fy.columns:
+        raise ValueError("import_df_for_fy must have a 'kWh' column")
+    with use_price_list_fy(fy_end):
+        rates = get_tariff_rates(tariff)
+        tiers = get_tariff_tiers(tariff)
+
+    kwh = import_df_for_fy["kWh"]
+    days = max(1, (import_df_for_fy.index.max() - import_df_for_fy.index.min()).days + 1)
+    annual_mwh = float(kwh.sum()) / 1000.0
+
+    # ---- Demand basis: derive the kVA the tariff bills against ----------
+    basis = _wp.demand_basis_for(tariff)
+    peak_kva, off_peak_frac = _compute_demand_basis_kva(
+        kwh, basis, tariff, assumed_power_factor,
+    )
+
+    # ---- Pick tier (tiered tariffs only — non-tiered get the single tier) -
+    tier = pick_demand_tier(tiers, peak_kva)
+
+    # ---- Fixed charge: tier-level fixed + RT-level metering charge -----
+    # Fixed-charge in the tier table already embeds prior-tier accumulation
+    # for RT5/RT6; for non-tiered tariffs this is just the daily fixed rate.
+    fixed_c = (tier.fixed_c_per_day or 0.0) * days
+
+    # ---- Demand charge -------------------------------------------------
+    demand_c = 0.0
+    if basis != "none" and tier.demand_c_per_kva_day:
+        if len(tiers) > 1 and tier.lower_kva > 0.0:
+            # Tiered (RT5/RT6/RT7/RT8): variable rate × kVA excess above tier's lower threshold.
+            excess_kva = max(0.0, peak_kva - tier.lower_kva)
+        else:
+            # Non-tiered or first-tier: charge against the full kVA.
+            excess_kva = peak_kva
+        demand_c = excess_kva * tier.demand_c_per_kva_day * days
+
+    # ---- Energy charge: per-tariff TOU classification, 5 bands ---------
+    flat = rates.flat_c_per_kwh
+    on = rates.on_peak_c_per_kwh or 0.0
+    sh = rates.shoulder_c_per_kwh or 0.0
+    off = rates.off_peak_c_per_kwh or 0.0
+    ov = _rate_override(tariff, "overnight_c_per_kwh", rates, default=0.0)
+    so = _rate_override(tariff, "super_off_peak_c_per_kwh", rates, default=0.0)
+    if flat is not None:
+        energy_c = float((kwh * flat).sum())
+    else:
+        energy_c = _tou_energy_cost_c(
+            kwh, tariff,
+            on_peak_rate=on, shoulder_rate=sh, off_peak_rate=off,
+            overnight_rate=ov, super_off_peak_rate=so, anytime_rate=on or off,
+        )
+
+    # ---- Metering charge: per-RT × (≤50 MWh vs >50 MWh band) -----------
+    metering_c = _wp.metering_c_per_day(tariff, annual_mwh) * days
+
+    # ---- Length charge: RT5/RT6/RT7/RT8 above 1000 kVA -----------------
+    length_charge_aud = 0.0
+    if tariff in {"RT5", "RT6", "RT7", "RT8"} and peak_kva > 1000.0:
+        zone = pricing_zone or "Urban"
+        length_charge_aud = _wp.demand_length_charge_aud(
+            zone, distance_to_substation_km, peak_kva, days=days,
+        )
+
+    # ---- Discount Factor for RT5/RT6 (per WP Price List) ---------------
+    discount_aud = 0.0
+    if tariff in {"RT5", "RT6"}:
+        discount_share = _wp.rt5_rt6_discount_share(peak_kva, off_peak_frac)
+        # Discount applies to the DEMAND component only (workbook formula).
+        discount_aud = (demand_c / 100.0) * discount_share
+
+    total_aud = (
+        (fixed_c + energy_c + demand_c + metering_c) / 100.0
+        + length_charge_aud
+        - discount_aud
+    )
+    breakdown = NetworkCostBreakdown(
+        fy_end=fy_end,
+        tariff=tariff,
+        days=days,
+        fixed_aud=fixed_c / 100.0,
+        energy_aud=energy_c / 100.0,
+        demand_aud=demand_c / 100.0,
+        metering_aud=metering_c / 100.0,
+        length_charge_aud=length_charge_aud,
+        discount_aud=discount_aud,
+        total_aud=total_aud,
+        peak_kva_used=peak_kva,
+        tier_band=tier.raw_band_label,
+        rates=rates,
+    )
+    return total_aud, breakdown
+
+
+def _rate_override(tariff: str, attr_name: str, rates: "TariffRates", default: float) -> float:
+    """Pull an extended-band rate (overnight / super_off_peak) off ``rates``."""
+    v = getattr(rates, attr_name, None)
+    return float(v) if v is not None else default
+
+
+def current_fy_label() -> str:
+    """Return the FY-label string for the active price list (e.g. ``2025-26``)."""
+    return _CURRENT_FY
+
+
+def fallback_escalate_rates(rates: TariffRates, years_beyond: int, esc_pct: float = 2.5) -> TariffRates:
+    """Apply naive uniform escalation to all numeric rate fields (SPEC §5.1).
+
+    Used when a project life extends beyond the latest vendored price list FY.
+    """
+    f = (1 + esc_pct / 100.0) ** max(0, years_beyond)
+
+    def s(x: float | None) -> float | None:
+        return None if x is None else x * f
+
+    return TariffRates(
+        tariff=rates.tariff,
+        table_id=rates.table_id,
+        fixed_c_per_day=s(rates.fixed_c_per_day),
+        flat_c_per_kwh=s(rates.flat_c_per_kwh),
+        on_peak_c_per_kwh=s(rates.on_peak_c_per_kwh),
+        shoulder_c_per_kwh=s(rates.shoulder_c_per_kwh),
+        off_peak_c_per_kwh=s(rates.off_peak_c_per_kwh),
+        overnight_c_per_kwh=s(rates.overnight_c_per_kwh),
+        super_off_peak_c_per_kwh=s(rates.super_off_peak_c_per_kwh),
+        demand_c_per_kva_day=s(rates.demand_c_per_kva_day),
+        raw_headers=rates.raw_headers,
+        raw_units=rates.raw_units,
+        raw_row=rates.raw_row,
+    )

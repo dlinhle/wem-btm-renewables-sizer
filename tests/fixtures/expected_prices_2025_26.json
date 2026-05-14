@@ -1,0 +1,20 @@
+{
+  "_source": "Western Power 2025-26 Unbundled Pricing Tables, Final Price Tables sheet (rows extracted 2025-05-16).",
+  "RT4": {
+    "fixed_c_per_day": 411.729,
+    "on_peak_c_per_kwh": 26.421,
+    "off_peak_c_per_kwh": 6.808
+  },
+  "RT17": {
+    "fixed_c_per_day": 118.608,
+    "on_peak_c_per_kwh": 17.131,
+    "shoulder_c_per_kwh": 9.811,
+    "off_peak_c_per_kwh": 7.067
+  },
+  "RT19": {
+    "fixed_c_per_day": 118.608,
+    "demand_c_per_kva_day": 7.471,
+    "on_peak_c_per_kwh": 14.809,
+    "off_peak_c_per_kwh": 5.863
+  }
+}

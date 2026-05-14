@@ -1,0 +1,261 @@
+"""Western Power tariff reference tables, extracted from the
+2025-26 Price List and cross-checked against the user's calculator workbook.
+
+Everything here is per-tariff network-pricing context that doesn't fit in the
+generic price-list JSON: TOU classifications (per hour-of-day for weekday and
+weekend), metering charges (M-code lookup + small/large bands), distance-based
+demand length charges by pricing zone, and the TNI → pricing zone map.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+
+# ---------------------------------------------------------------------------
+# Per-tariff TOU classification, weekday + weekend × 24 hours.
+# Strings are normalised to lower-snake-case bands used by the rest of the
+# code: "on_peak", "shoulder", "off_peak", "overnight", "super_off_peak",
+# "anytime". Public holidays follow the weekend mapping for RT5-RT8; for all
+# other tariffs they follow the weekday mapping (workbook TariffHrs!K21=1
+# for RT5/RT6, 0 for others — we keep RT7/RT8 as weekend-on-public-holidays
+# too as they share A5/A6 hour-of-day pattern).
+# ---------------------------------------------------------------------------
+
+_OFF = "off_peak"
+_ON = "on_peak"
+_SH = "shoulder"
+_OV = "overnight"
+_SO = "super_off_peak"
+_AT = "anytime"
+
+# Each entry is a 24-tuple, hours 0..23.
+WEEKDAY_TOU: dict[str, tuple[str, ...]] = {
+    "RT1":  (_AT,) * 24,
+    "RT2":  (_AT,) * 24,
+    "RT5":  (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,        # 15:00–21:00 On
+    "RT6":  (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
+    "RT7":  (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
+    "RT8":  (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
+    "RT13": (_AT,) * 24,
+    "RT14": (_AT,) * 24,
+    "RT17": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,        # 3-part TOU mirrors RT5
+    "RT18": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
+    "RT19": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
+    "RT20": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
+    "RT21": (_OV,)*4 + (_OFF,)*2 + (_SH,)*9 + (_ON,)*6 + (_OFF,)*2 + (_OV,)*1,
+    "RT22": (_OV,)*4 + (_OFF,)*2 + (_SH,)*9 + (_ON,)*6 + (_OFF,)*2 + (_OV,)*1,
+    # RT34-RT37: 5-band TOU per workbook TariffHrs cols W-Z.
+    "RT34": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
+    "RT35": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
+    "RT36": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
+    "RT37": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
+}
+
+WEEKEND_TOU: dict[str, tuple[str, ...]] = {
+    code: (_AT,) * 24 if code in {"RT1", "RT2", "RT13", "RT14"}
+    else (_OFF,) * 24
+    for code in WEEKDAY_TOU.keys()
+}
+
+
+# ---------------------------------------------------------------------------
+# Metering charges — `2024 Metering` sheet.
+# Each entry is (small_band_c_per_day, large_band_c_per_day), with the
+# threshold at 50 MWh/year (small when annual ≤ 50, large when annual > 50).
+# Source: workbook `2024 Metering` D-G columns, looked up against the
+# `2024 Metering` M-code → rate map (rows 32+).
+# ---------------------------------------------------------------------------
+
+# M-code → c/day rate (annual MWh threshold = 50 MWh):
+_M_CODE_RATE_C_PER_DAY: dict[str, float] = {
+    "M1":  2.479,  "M2":  2.479,  "M3": 28.293,  "M4": 56.588,
+    "M5": 15.119, "M6": 15.119, "M7": 131.065,
+    "M8":  2.479, "M9":  2.479, "M10": 28.293, "M11": 56.588,
+    "M12": 15.119, "M13": 15.119, "M14": 131.065,
+    "M15": 0.0,  "M17": 680.236, "M18": 15.119,
+    "M19": 680.236, "M20": 15.119,
+}
+
+# (M-code-when-≤50MWh, M-code-when->50MWh) per tariff.
+_METER_MCODE_BY_TARIFF: dict[str, tuple[str, str]] = {
+    "RT1": ("M1", "M4"), "RT2": ("M1", "M4"), "RT3": ("M2", "M4"), "RT4": ("M2", "M4"),
+    "RT5": ("M5", "M6"), "RT6": ("M3", "M4"), "RT7": ("M5", "M6"), "RT8": ("M3", "M4"),
+    "RT11": ("M4", "M4"),
+    "RT13": ("M8", "M11"), "RT14": ("M8", "M11"), "RT15": ("M9", "M11"), "RT16": ("M9", "M11"),
+    "RT17": ("M2", "M4"), "RT18": ("M2", "M4"), "RT19": ("M2", "M4"), "RT20": ("M2", "M4"),
+    "RT21": ("M2", "M4"), "RT22": ("M2", "M4"),
+    "RT34": ("M2", "M4"), "RT35": ("M2", "M4"), "RT36": ("M2", "M4"), "RT37": ("M2", "M4"),
+}
+
+# Per-RT-fixed "Distribution metering Z" component (added on top of the M-code
+# rate). Source: workbook `2024 Metering` column C.
+_METER_RT_FIXED_C_PER_DAY: dict[str, float] = {
+    "RT1": 8.154, "RT2": 8.606, "RT3": 8.478, "RT4": 13.373,
+    "RT5": 14.743, "RT6": 14.743, "RT7": 14.743, "RT8": 14.743, "RT11": 14.743,
+    "RT13": 8.154, "RT14": 8.606, "RT15": 8.478, "RT16": 13.373,
+    "RT17": 14.743, "RT18": 14.743, "RT19": 14.743, "RT20": 14.743,
+    "RT21": 14.743, "RT22": 14.743,
+    "RT34": 8.606, "RT35": 8.154, "RT36": 8.606, "RT37": 8.154,
+}
+
+_ANNUAL_MWH_THRESHOLD = 50.0
+
+
+def metering_c_per_day(tariff: str, annual_mwh: float) -> float:
+    """Daily metering charge in c/day for ``tariff``."""
+    rt_fixed = _METER_RT_FIXED_C_PER_DAY.get(tariff, 0.0)
+    small_code, large_code = _METER_MCODE_BY_TARIFF.get(tariff, ("M4", "M4"))
+    code = small_code if annual_mwh <= _ANNUAL_MWH_THRESHOLD else large_code
+    return rt_fixed + _M_CODE_RATE_C_PER_DAY.get(code, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# Demand length charges — Tables 8.12 / 8.13 of the WP 2025-26 Price List.
+# Applies to RT5, RT6, RT7, RT8, RT11 above 1,000 kVA at length-billed sites.
+# Two bands: first 10 km, length over 10 km. Each in c/kVA/km/day.
+# ---------------------------------------------------------------------------
+
+# Pricing zone → (rate_first_10km, rate_above_10km) in c/kVA/km/day
+DEMAND_LENGTH_RATES_LT_7000_KVA: dict[str, tuple[float, float]] = {
+    "CBD":    (0.000, 0.000),
+    "Urban":  (1.790, 1.265),
+    "Mining": (0.383, 0.268),
+    "Mixed":  (0.835, 0.577),
+    "Rural":  (0.520, 0.362),
+}
+
+DEMAND_LENGTH_RATES_GT_7000_KVA: dict[str, tuple[float, float]] = {
+    "CBD":    (0.000, 0.000),
+    "Urban":  (1.533, 1.076),
+    "Mining": (0.331, 0.231),
+    "Mixed":  (0.719, 0.499),
+    "Rural":  (0.451, 0.310),
+}
+
+
+def demand_length_charge_aud(
+    pricing_zone: str,
+    distance_km: float,
+    peak_kva: float,
+    days: int = 365,
+) -> float:
+    """Annual demand length charge (AUD). Zero if peak < 1000 kVA."""
+    if peak_kva <= 1000.0:
+        return 0.0
+    excess_kva = peak_kva - 1000.0
+    rates = (
+        DEMAND_LENGTH_RATES_GT_7000_KVA if peak_kva > 7000.0
+        else DEMAND_LENGTH_RATES_LT_7000_KVA
+    )
+    first_rate, over_rate = rates.get(pricing_zone, (0.0, 0.0))
+    first_km = min(distance_km, 10.0)
+    over_km = max(0.0, distance_km - 10.0)
+    cents = excess_kva * (first_rate * first_km + over_rate * over_km) * days
+    return cents / 100.0
+
+
+# ---------------------------------------------------------------------------
+# RT7/RT8 administration charges — Table 8.17.
+# ---------------------------------------------------------------------------
+
+RT7_RT8_ADMIN_C_PER_DAY: dict[str, float] = {
+    "LT_7000": 5554.558,
+    "GE_7000": 9673.888,
+}
+
+
+# ---------------------------------------------------------------------------
+# TNI → pricing zone, from `2026 Price Tables` B113:D236.
+# (Excerpt — the full list lives in this dict so RT5/6/7/8 length-charge math
+# and any future zone-specific logic can resolve a customer's connection point
+# without round-tripping the workbook.)
+# ---------------------------------------------------------------------------
+
+TNI_TO_PRICING_ZONE: dict[str, str] = {
+    # CBD
+    "WCKT": "CBD", "WFRT": "CBD", "WHAY": "CBD", "WMIL": "CBD", "WWNT": "CBD",
+    # Mining
+    "WBKF": "Mining", "WBLD": "Mining", "WBNY": "Mining", "WWKT": "Mining",
+    # Mixed
+    "WALB": "Mixed", "WBOD": "Mixed", "WBUH": "Mixed", "WBSN": "Mixed",
+    "WBYF": "Mixed", "WCAP": "Mixed", "WCPN": "Mixed", "WDTN": "Mixed",
+    "WDUR": "Mixed", "WENB": "Mixed", "WGTN": "Mixed", "WMRR": "Mixed",
+    "WMUC": "Mixed", "WNOR": "Mixed", "WPIC": "Mixed", "WRAN": "Mixed",
+    "WSVY": "Mixed", "WYCP": "Mixed", "WYLN": "Mixed", "WSNX": "Mixed",
+    # Rural
+    "WBDE": "Rural", "WBNP": "Rural", "WBTN": "Rural", "WCAR": "Rural",
+    "WKMC": "Rural", "WCOE": "Rural", "WCLP": "Rural", "WCUN": "Rural",
+    "WKAT": "Rural", "WKEL": "Rural", "WKOJ": "Rural", "WKDN": "Rural",
+    "WMJP": "Rural", "WMRV": "Rural", "WMER": "Rural", "WMOR": "Rural",
+    "WMBR": "Rural", "WNGN": "Rural", "WPNJ": "Rural", "WRGN": "Rural",
+    "WTSG": "Rural", "WWGP": "Rural", "WWAG": "Rural", "WWUN": "Rural", "WYER": "Rural",
+    # Urban
+    "WAMT": "Urban", "WARK": "Urban", "WAPM": "Urban", "WBCT": "Urban",
+    "WBCH": "Urban", "WBEL": "Urban", "WBTY": "Urban", "WBIB": "Urban",
+    "WBPM": "Urban", "WCVE": "Urban", "WCLN": "Urban", "WCKN": "Urban",
+    "WCCT": "Urban", "WCOL": "Urban", "WCTE": "Urban", "WEDD": "Urban",
+    "WFFD": "Urban", "WGNL": "Urban", "WHFS": "Urban", "WHZM": "Urban",
+    "WHBK": "Urban", "WHEP": "Urban", "WJTE": "Urban", "WJDP": "Urban",
+    "WKDA": "Urban", "WKBA": "Urban", "WKDL": "Urban", "WLDE": "Urban",
+    "WMDN": "Urban", "WMLG": "Urban", "WMHA": "Urban", "WMAG": "Urban",
+    "WMSR": "Urban", "WMSS": "Urban", "WMCR": "Urban", "WMED": "Urban",
+    "WMJX": "Urban", "WMOY": "Urban", "WMUL": "Urban", "WMWR": "Urban",
+    "WMDY": "Urban", "WMUR": "Urban", "WMYR": "Urban", "WNED": "Urban",
+    "WNBH": "Urban", "WNFL": "Urban", "WNPH": "Urban", "WOCN": "Urban",
+    "WOPK": "Urban", "WPBY": "Urban", "WPCY": "Urban", "WRTN": "Urban",
+    "WRVE": "Urban", "WROH": "Urban", "WSPA": "Urban", "WSPK": "Urban",
+    "WSFT": "Urban", "WSNR": "Urban", "WTTS": "Urban", "WUNI": "Urban",
+    "WVPA": "Urban", "WWAI": "Urban", "WWGA": "Urban", "WWNO": "Urban",
+    "WWEL": "Urban", "WWDN": "Urban", "WWLN": "Urban", "WYKE": "Urban",
+}
+
+
+def pricing_zone_for_tni(tni: str) -> str:
+    """Return the pricing zone for a TNI ('Urban' fallback if unknown)."""
+    return TNI_TO_PRICING_ZONE.get(tni.upper(), "Urban")
+
+
+# ---------------------------------------------------------------------------
+# Discount Factor for RT5 / RT6 demand charge, per WP 2025-26 Price List:
+# For MD < 1000 kVA          : (E_off_peak / E_total) * 0.3
+# For 1000 <= MD < 1500 kVA  : ((1500 - MD)/500) * (E_off_peak / E_total) * 0.3
+# For MD >= 1500 kVA         : 0
+# ---------------------------------------------------------------------------
+
+DISCOUNT_FACTOR_RT5_RT6 = 0.30
+
+
+def rt5_rt6_discount_share(peak_kva: float, off_peak_fraction: float) -> float:
+    """Return the proportion of the demand charge to discount (0..0.3)."""
+    if peak_kva >= 1500.0:
+        return 0.0
+    if peak_kva < 1000.0:
+        return off_peak_fraction * DISCOUNT_FACTOR_RT5_RT6
+    return ((1500.0 - peak_kva) / 500.0) * off_peak_fraction * DISCOUNT_FACTOR_RT5_RT6
+
+
+# ---------------------------------------------------------------------------
+# Demand-basis: how to derive the kVA the tariff bills against.
+# ---------------------------------------------------------------------------
+
+DEMAND_BASIS_BY_TARIFF: dict[str, str] = {
+    # Annual rolling 12-month max (workbook H3 = MAX over the year for these).
+    "RT5": "annual_max", "RT6": "annual_max",
+    "RT7": "annual_max", "RT8": "annual_max",
+    # Monthly On-Peak max averaged across months (workbook SUMPRODUCT pattern).
+    "RT19": "monthly_on_peak_max",
+    "RT20": "monthly_on_peak_max",
+    "RT36": "monthly_on_peak_max",
+    "RT37": "monthly_on_peak_max",
+    # Tariffs with no demand charge.
+    "RT1": "none", "RT2": "monthly_max",  # RT2 charges metered demand if >50 kVA but
+    "RT13": "none", "RT14": "none",        # we keep monthly_max as the conservative
+    "RT17": "none", "RT18": "monthly_max", # default where the workbook is ambiguous.
+    "RT21": "none", "RT22": "none",
+    "RT34": "none", "RT35": "none",
+}
+
+
+def demand_basis_for(tariff: str) -> str:
+    return DEMAND_BASIS_BY_TARIFF.get(tariff, "monthly_max")

@@ -1,0 +1,115 @@
+"""Perfect-foresight LP dispatch with linopy + HiGHS. SPEC §6.4."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from ..domain.types import BESSConfig
+from .model import DispatchResult
+
+
+def dispatch_lp(
+    load_kwh: pd.Series,
+    solar_ac_kwh: pd.Series,
+    cfg: BESSConfig,
+    marginal_price_per_kwh: pd.Series,
+    export_price_per_kwh: pd.Series | None = None,
+) -> DispatchResult:
+    """Solve a single-year LP for BESS dispatch.
+
+    Decision variables (per interval): c (charge AC), d (discharge AC), g (grid import),
+    x (grid export), s (SoC). Constraints per SPEC §6.4.
+    """
+    import linopy
+
+    idx = load_kwh.index
+    n = len(idx)
+    interval_h = 0.5
+    soc_min_kwh = cfg.soc_min * cfg.energy_kwh
+    soc_max_kwh = cfg.soc_max * cfg.energy_kwh
+    initial = max(soc_min_kwh, min(soc_max_kwh, cfg.initial_soc * cfg.energy_kwh))
+    eta = cfg.rte_one_way
+    p_kwh = cfg.power_kw * interval_h
+    # Physical upper bounds prevent the LP exploiting price = 0 (zero-load)
+    # intervals as a free-energy loophole. Per the balance constraint
+    # g = c + x + curt - d + load - solar; the binding cap is
+    # max(load) + max(charge) + max(export). Multiply by a small slack so the
+    # LP has room around saw-tooth corners.
+    load_max_per_interval = float(load_kwh.max()) if len(load_kwh) else 0.0
+    solar_max_per_interval = float(solar_ac_kwh.max()) if len(solar_ac_kwh) else 0.0
+    if cfg.export_allowed and cfg.export_cap_kw is not None:
+        export_cap = cfg.export_cap_kw * interval_h
+    elif cfg.export_allowed:
+        # Default: cap at the maximum physical injection the site can produce
+        # via its inverter + battery, with a 50 % slack.
+        export_cap = max(p_kwh + solar_max_per_interval, 1e-3) * 1.5
+    else:
+        export_cap = 0.0
+    g_max = max(load_max_per_interval + p_kwh + export_cap, 1e-3) * 1.5
+
+    m = linopy.Model()
+    t_coords = pd.Index(range(n), name="t")
+    c = m.add_variables(lower=0.0, upper=p_kwh, coords=[t_coords], name="c")
+    d = m.add_variables(lower=0.0, upper=p_kwh, coords=[t_coords], name="d")
+    g = m.add_variables(lower=0.0, upper=g_max, coords=[t_coords], name="g")
+    x = m.add_variables(lower=0.0, upper=export_cap, coords=[t_coords], name="x")
+    s = m.add_variables(lower=soc_min_kwh, upper=soc_max_kwh, coords=[t_coords], name="s")
+    # Solar curtailment: lets the LP throw away energy when battery is full and
+    # export is capped (otherwise infeasible). Free, no cost in objective.
+    curt = m.add_variables(lower=0.0, coords=[t_coords], name="curt")
+
+    # Energy balance: load + c + x + curt == solar + d + g
+    load_arr = load_kwh.to_numpy(copy=False)
+    solar_arr = solar_ac_kwh.to_numpy(copy=False)
+    rhs_const = pd.Series(load_arr - solar_arr, index=t_coords)
+    m.add_constraints(c + x + curt - d - g == -rhs_const, name="balance")
+    # Curtailment can never exceed solar.
+    m.add_constraints(curt - pd.Series(solar_arr, index=t_coords) <= 0, name="curt_cap")
+
+    # SoC dynamics: s[0] = initial + eta*c[0] - (1/eta)*d[0]
+    #               s[t] = s[t-1] + eta*c[t] - (1/eta)*d[t]   for t >= 1
+    # Express the recurrence as: s[t] - s_prev - eta*c[t] + (1/eta)*d[t] == 0
+    # where s_prev = initial for t=0 and s[t-1] otherwise. We use linopy's
+    # roll() which wraps without NaNs; we then patch the t=0 element via a
+    # separate constraint that overrides the wrap.
+    s_prev_rolled = s.roll(t=1)  # s_prev_rolled[0] = s[n-1] (we'll override)
+    soc_resid_t1n = s.isel(t=slice(1, n)) - s_prev_rolled.isel(t=slice(1, n)) \
+        - eta * c.isel(t=slice(1, n)) + (1.0 / eta) * d.isel(t=slice(1, n))
+    m.add_constraints(soc_resid_t1n == 0, name="soc_dyn")
+    soc_resid_t0 = s.isel(t=0) - eta * c.isel(t=0) + (1.0 / eta) * d.isel(t=0)
+    m.add_constraints(soc_resid_t0 == initial, name="soc_initial")
+
+    # Grid-charge restriction
+    if not cfg.allow_grid_charge:
+        m.add_constraints(c - pd.Series(solar_arr, index=t_coords) <= 0, name="no_grid_charge")
+
+    # Objective: minimise Σ (price × g) − Σ (export_price × x)
+    price = marginal_price_per_kwh.reindex(idx, fill_value=0.0).to_numpy(copy=False)
+    if export_price_per_kwh is None:
+        export_price = np.zeros(n)
+    else:
+        export_price = export_price_per_kwh.reindex(idx, fill_value=0.0).to_numpy(copy=False)
+    p_series = pd.Series(price, index=t_coords)
+    e_series = pd.Series(export_price, index=t_coords)
+    # Small tie-breaker (well below any real $/kWh) so the solver picks the
+    # minimum-volume solution among equally-priced optima.
+    tie_breaker = 1e-7
+    m.add_objective(
+        (p_series * g - e_series * x + tie_breaker * (g + x + c + d)).sum()
+    )
+
+    m.solve(solver_name="highs")
+
+    c_vals = c.solution.to_pandas().values
+    d_vals = d.solution.to_pandas().values
+    g_vals = g.solution.to_pandas().values
+    x_vals = x.solution.to_pandas().values
+    s_vals = s.solution.to_pandas().values
+
+    return DispatchResult(
+        charge_kwh=pd.Series(c_vals, index=idx, name="bess_charge_kwh"),
+        discharge_kwh=pd.Series(d_vals, index=idx, name="bess_discharge_kwh"),
+        soc_kwh=pd.Series(s_vals, index=idx, name="bess_soc_kwh"),
+        grid_import_kwh=pd.Series(g_vals, index=idx, name="grid_import_kwh"),
+        grid_export_kwh=pd.Series(x_vals, index=idx, name="grid_export_kwh"),
+    )

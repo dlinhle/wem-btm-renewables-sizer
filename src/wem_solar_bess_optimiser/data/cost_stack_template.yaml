@@ -1,0 +1,231 @@
+# wem-solar-bess-optimiser : cost stack template
+# All AUD. All series keys are integer years (the *ending* year for FY and Cap-year).
+# Escalation applies to years beyond the last forecast key in each series.
+
+schema_version: 1
+metadata:
+  name: "WA-C&I baseline FY26"
+  description: "Default SWIS C&I cost stack for FY25-26 commencement."
+  prepared_by: "<author>"
+  prepared_at: "2025-10-01"
+  base_fy_end: 2026
+
+# ---------------------------------------------------------------------------
+# ENERGY — FY basis, $/MWh
+# ---------------------------------------------------------------------------
+energy:
+  mode: "tou_peak_offpeak"
+  flat_rate_fy:
+    unit: "$/MWh"
+    escalation_rate_pct: 2.5
+    by_fy_end:
+      2026: 110.0
+      2027: 115.0
+      2028: 118.0
+  tou_windows:
+    - name: "peak"
+      start_hhmm: "15:00"
+      end_hhmm: "21:00"
+      days_of_week: "weekdays"
+      rate_fy:
+        unit: "$/MWh"
+        escalation_rate_pct: 2.5
+        by_fy_end:
+          2026: 180.0
+          2027: 188.0
+          2028: 195.0
+    - name: "off-peak"
+      start_hhmm: "00:00"
+      end_hhmm: "24:00"
+      days_of_week: "all"
+      rate_fy:
+        unit: "$/MWh"
+        escalation_rate_pct: 2.5
+        by_fy_end:
+          2026: 75.0
+          2027: 77.0
+          2028: 79.0
+
+# ---------------------------------------------------------------------------
+# EXPORT PRICING (feed-in) — FY basis, $/MWh. Default $0.
+# ---------------------------------------------------------------------------
+export_pricing:
+  feed_in_per_mwh_fy:
+    unit: "$/MWh"
+    escalation_rate_pct: 0.0
+    by_fy_end:
+      2026: 0.0
+      2027: 0.0
+      2028: 0.0
+
+# ---------------------------------------------------------------------------
+# LGC — CY basis.
+# ---------------------------------------------------------------------------
+lgc:
+  rpp_pct_cy:
+    unit: "%"
+    escalation_rate_pct: 0.0
+    by_cy:
+      2025: 16.67
+      2026: 16.67
+      2027: 16.67
+      2028: 16.67
+      2029: 16.67
+      2030: 16.67
+      2031: 0.0
+  spot_price_cy:
+    unit: "$/certificate"
+    escalation_rate_pct: 0.0
+    by_cy:
+      2025: 2.0
+      2026: 2.0
+      2027: 2.0
+      2028: 2.0
+      2029: 2.0
+      2030: 2.0
+      2031: 0.0
+
+# ---------------------------------------------------------------------------
+# STC — CY basis.
+# ---------------------------------------------------------------------------
+stc:
+  phaseout_year: 2031
+  stp_pct_cy:
+    unit: "%"
+    escalation_rate_pct: 0.0
+    by_cy:
+      2025: 11.67
+      2026: 11.67
+      2027: 11.67
+      2028: 11.67
+      2029: 11.67
+      2030: 11.67
+      2031: 0.0
+  spot_price_cy:
+    unit: "$/certificate"
+    escalation_rate_pct: 0.0
+    by_cy:
+      2025: 40.0
+      2026: 40.0
+      2027: 40.0
+      2028: 40.0
+      2029: 40.0
+      2030: 40.0
+      2031: 0.0
+
+# ---------------------------------------------------------------------------
+# RESERVE CAPACITY (IRCR) — Capacity year basis.
+# ---------------------------------------------------------------------------
+ircr:
+  mode: "actual_12_peak"
+  aemo_csv_url: "https://data.wa.aemo.com.au/datafiles/peak-intervals/peak-intervals.csv"
+  cache_ttl_hours: 24
+  tdl_ratio_cap:
+    unit: "dimensionless"
+    escalation_rate_pct: 0.0
+    by_cap_year_end:
+      2025: 1.0000   # PLACEHOLDER — REPLACE
+      2026: 1.0000
+      2027: 1.0000
+      2028: 1.0000
+  total_ratio_cap:
+    unit: "dimensionless"
+    escalation_rate_pct: 0.0
+    by_cap_year_end:
+      2025: 1.0000   # PLACEHOLDER — REPLACE
+      2026: 1.0000
+      2027: 1.0000
+      2028: 1.0000
+  rcp_dollars_per_mw_year_cap:
+    unit: "$/MW/yr"
+    escalation_rate_pct: 2.5
+    by_cap_year_end:
+      2025: 155000.0
+      2026: 160000.0
+  srcc_pct_cap:
+    unit: "%"
+    escalation_rate_pct: 0.0
+    by_cap_year_end:
+      2025: 26.00
+      2026: 26.00
+      2027: 21.25
+      2028: 16.50
+      2029: 11.75
+      2030: 7.00
+      2031: 7.00
+  future_peaks_strategy: "repeat_latest"
+
+# ---------------------------------------------------------------------------
+# AEMO ESS — FY basis, $/MWh
+# ---------------------------------------------------------------------------
+ess:
+  rate_per_mwh_fy:
+    unit: "$/MWh"
+    escalation_rate_pct: 2.5
+    by_fy_end:
+      2026: 1.50
+      2027: 1.55
+      2028: 1.60
+
+# ---------------------------------------------------------------------------
+# AEMO MARKET FEES — FY basis, $/MWh
+# ---------------------------------------------------------------------------
+market_fees:
+  rate_per_mwh_fy:
+    unit: "$/MWh"
+    escalation_rate_pct: 2.5
+    by_fy_end:
+      2026: 0.50
+      2027: 0.52
+      2028: 0.53
+
+# ---------------------------------------------------------------------------
+# 100% RENEWABLE PRODUCT — optional; FY basis
+# ---------------------------------------------------------------------------
+renewable_product:
+  mode: "premium_all_imports"
+  premium_per_mwh_fy:
+    unit: "$/MWh"
+    escalation_rate_pct: 2.5
+    by_fy_end:
+      2026: 12.0
+      2027: 12.5
+      2028: 13.0
+
+# ---------------------------------------------------------------------------
+# LOSS FACTORS — FY basis
+# ---------------------------------------------------------------------------
+losses:
+  apply_dlf_tlf_to_volumetric: true
+  dlf_fy:
+    unit: "dimensionless"
+    escalation_rate_pct: 0.0
+    by_fy_end:
+      2026: 1.0500
+      2027: 1.0500
+      2028: 1.0500
+  tlf_fy:
+    unit: "dimensionless"
+    escalation_rate_pct: 0.0
+    by_fy_end:
+      2026: 1.0000
+      2027: 1.0000
+      2028: 1.0000
+
+# ---------------------------------------------------------------------------
+# SYSTEM STANDARD ASSUMPTIONS — solar + BESS physical model
+#
+# These mirror the Python defaults on SolarConfig and BESSConfig. Editing
+# them here lets a user override the standard assumption without touching
+# code; the cost-stack loader surfaces this block via the report's
+# "Assumptions" card.
+# ---------------------------------------------------------------------------
+system_assumptions:
+  solar:
+    degradation_pct_per_year: 0.5            # PV nameplate output loss per year
+    soiling_and_other_derate: 0.97           # multiplicative derate on AC output
+  bess:
+    rte_round_trip: 0.92                     # round-trip efficiency (η² when stored as one-way)
+    soc_min_pct: 10                          # bottom of usable window
+    soc_max_pct: 90                          # top of usable window — 80% usable
+    degradation_pct_per_year: 2.0

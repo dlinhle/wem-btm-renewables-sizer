@@ -1,0 +1,290 @@
+# wem-solar-bess-optimiser
+
+Behind-the-meter solar + BESS sizing optimiser for the **Wholesale Electricity
+Market (WEM / SWIS) in Western Australia**. Given a 30-minute load profile, the
+tool builds a full grid-import cost stack — Western Power network charges,
+wholesale energy, LGC/STC pass-throughs, AEMO IRCR (Reserve Capacity), ESS,
+Market Fees, and an optional 100 %-renewable premium — and searches the
+`(solar kW, BESS kWh)` design space for the configuration that maximises NPV
+savings or renewable penetration subject to an IRR floor.
+
+The full design lives in [`SPEC.md`](SPEC.md). This README is the human entry
+point; AI agents should also read [`AGENTS.md`](AGENTS.md).
+
+---
+
+## Highlights
+
+- **Three TUIs**:
+  - `wem-optimiser` — multi-screen sizing workflow with a built-in **B**atch
+    runner over `batch_inputs/`.
+  - `wem-cost-stack` — focused per-load cost-stack calculator.
+  - `wem-yaml-editor` — comment-preserving editor for the cost-stack YAML
+    (Enter to edit a leaf, Ctrl-S to save, F5 to validate).
+- **JSON CLI** (`wem-sizer`) for scripts and AI agents: `select-tariff`,
+  `cost-stack`, `size`, `batch`, `anomaly-check`.
+- **NEM12 input** (any of `.dat`, `.nem12`, or `.csv` extension — content is
+  sniffed). E-channels sum into consumption; B-channels subtract; Q-channels
+  surface as reactive. NMI provenance carried through into the report.
+- **Auto-selects the cheapest non-residential Western Power tariff** the load
+  is eligible for, from a curated pool of **RT2, RT5-RT8, RT14, RT34-RT37**.
+  Eligibility envelope: RT2 / RT5 / RT14 max 1500 kVA; RT6 max 1500 kVA HV;
+  RT7 / RT8 min 1000 kVA HV (opt-in only); RT34-RT37 unbounded LV (pricing
+  tiered by kVA). Supports `--no-demand-tariffs` to exclude metered- and
+  contract-demand tariffs. Default fallback tariff: **RT36**.
+- **20-year project life by default**, user-overridable.
+- **Rule-based + perfect-foresight LP** dispatch, compared on the same data
+  with degeneracy guards on the LP (per-interval upper bound on grid import +
+  tie-breaker in the objective).
+- **Outputs every run produces**:
+  - Annual summary CSV (one row per sweep config) with `grid_import_mwh`,
+    `renewable_supplied_mwh`, `solar_absorbed_mwh`, `solar_absorption_pct`,
+    `ircr_capacity_mw`, NPV, IRR, payback.
+  - Styled HTML report — **sortable table** (default IRR descending), pinned
+    no-renewables baseline row, **two click-to-open modals per config**:
+    - **View** — year-by-year cashflow table, average-day profile, load-duration
+      curve, stacked 30-min interval chart per month with hover tooltip.
+    - **Cost** — year-1 cost-stack breakdown by component ($ and $/kWh) for
+      scenario vs no-renewables baseline, plus an alternative-tariffs table
+      flagging eligible/ineligible WP tariffs.
+  - PDF report (A4, left-aligned).
+  - Per-config XLSX cashflow model — best-practice financial layout (years
+    flow left to right) with sheets: Summary · Cashflow model · Capex
+    breakdown · Cost breakdown · Tariff alternatives.
+  - `assumptions.json` + `assumptions.md` — every input that drove the run.
+- **Batch mode**: drop one project subfolder per load into `batch_inputs/`,
+  hit `B` in the optimiser TUI (or `wem-sizer batch`), and every project
+  runs end-to-end with a cross-project top-3 summary HTML + PDF at the root.
+- **90+ unit tests + integration test** against a synthetic 500 MWh factory
+  load.
+
+---
+
+## Install (editable)
+
+Python ≥ 3.11. From a fresh venv:
+
+```bash
+pip install -e .[test]
+```
+
+The Western Power 2025-26 price list is vendored under
+`src/wem_solar_bess_optimiser/data/price_lists/2025-26/`. Future-year refreshes:
+
+```bash
+python -m wem_solar_bess_optimiser.data.price_refresh
+```
+
+---
+
+## Folder conventions (all gitignored)
+
+```
+inputs/                  single-project load files (.csv or .dat/.nem12 — content-sniffed)
+inputs/solar_profiles/   user-supplied Helioscope CSVs (specific PV profiles)
+outputs/                 one timestamped subfolder per run (random adjective-animal name,
+                         or explicit via scripts/new_run_dir.py <name>)
+batch_inputs/            one subfolder per project for batch mode
+batch_outputs/           one timestamped batch folder; per-project subfolders inside
+solar_base_data/         vendored Helioscope CSVs by azimuth — 36 subfolders named
+                         0, 10, 20, …, 350 (degrees, 0 = North). 100 kWp DC base.
+```
+
+---
+
+## Quick start
+
+### 1. Cost stack for an existing load profile (TUI)
+
+```bash
+wem-cost-stack inputs/my_load.csv
+# or with options:
+wem-cost-stack my_load.csv --tariff auto --voltage LV --pf 0.95 --no-demand-tariffs
+```
+
+Leave `--tariff` as `auto` (the default) to auto-select the cheapest eligible
+non-residential WP network tariff. The screen shows each component in annual $
+and average $/kWh, the IRCR cap-year capacity allocation, and the full tariff
+comparison.
+
+### 2. Sizing sweep (TUI)
+
+```bash
+wem-optimiser
+```
+
+Navigates Load → Site → Solar → Cost stack → BESS → Optimiser → Results. Press
+**B** on the home screen to run the batch mode against `batch_inputs/`.
+
+### 3. Edit the cost stack (TUI)
+
+```bash
+wem-yaml-editor src/wem_solar_bess_optimiser/data/cost_stack_template.yaml
+```
+
+- Arrow keys navigate the tree.
+- **Enter** on a scalar leaf opens an inline editor.
+- **Ctrl+S** saves in place; **F2** saves as a new path.
+- **F5** validates against the loader.
+- Comments and blank lines are preserved (`ruamel.yaml` round-trip).
+
+The cost-stack YAML carries the standard `system_assumptions` block too —
+solar degradation, BESS SoC bounds (10–90 %, 80 % usable), RTE (92 % round-trip).
+Edit those values once, all sizing runs pick them up.
+
+### 4. Sizing from the shell or scripts (JSON CLI)
+
+```bash
+wem-sizer select-tariff --load inputs/load.csv
+wem-sizer cost-stack    --load inputs/load.csv --no-demand-tariffs
+wem-sizer size          --load inputs/load.csv \
+                        --solar-kw-range 0 500 50 \
+                        --bess-kwh-range 0 500 50 \
+                        --azimuth 0 \
+                        --project-life-years 20 \
+                        --output-dir outputs/my-run
+# Use a specific Helioscope CSV instead of the azimuth default:
+wem-sizer size          --load inputs/load.csv \
+                        --solar-profile inputs/solar_profiles/my-array.csv
+wem-sizer anomaly-check --load inputs/load.csv
+wem-sizer batch         --name spring-portfolio
+```
+
+### Solar generation profile sources (in priority order)
+
+1. **`--solar-profile <PATH>`** — specific Helioscope CSV (typically dropped
+   into `inputs/solar_profiles/`). Override the assumed DC kWp base with
+   `--solar-profile-base-kwp` if your CSV isn't a 100 kWp simulation.
+2. **`--azimuth <DEG>`** (default 0) — picks the nearest folder under
+   `solar_base_data/` whose azimuth matches (0 = North, 90 = East, etc.).
+   Folders are at 10° increments.
+3. **Synthetic half-sine** fallback if neither `solar_base_data/` nor an
+   explicit profile is available.
+
+All sources are normalised to **kWh per kW DC** and scaled linearly by the
+candidate solar kW (so a 500 kW system = 5× a 100 kWp profile).
+
+### Coupling topology
+
+Solar + BESS default to **AC-coupled**. Override with `--coupling DC` on the
+CLI when the user has a DC-coupled inverter / battery pair (charge from solar
+bypasses one inverter conversion, but charge + discharge share the inverter
+rating). The choice flows through to every config the sweep evaluates.
+
+All sub-commands emit JSON on stdout. Errors → stderr with a JSON envelope.
+
+### 5. Python API
+
+```python
+from wem_solar_bess_optimiser.api import (
+    load_profile, select_tariff, compute_cost_stack, run_sizing_sweep,
+)
+
+load = load_profile("inputs/my_load.csv")    # CSV or NEM12 — auto-detects
+sel  = select_tariff(load, voltage="LV")
+cs   = compute_cost_stack(load)              # auto-selects cheapest tariff
+sw   = run_sizing_sweep(
+    load,
+    solar_kw_range=(0, 500, 50),
+    bess_kwh_range=(0, 500, 50),
+    project_life_years=20,
+    output_dir="outputs/my-run",
+)
+print(sw.best.npv_aud, sw.best.tariff, sw.best.ircr_capacity_mw)
+```
+
+---
+
+## Outputs
+
+Per the project convention, runs land under `outputs/<YYYYMMDD-HHMMSS>_<name>/`
+(gitignored). Use `python scripts/new_run_dir.py [name]` to create a fresh
+timestamped directory (random `adjective-animal` if omitted).
+
+Each bundle contains:
+
+| File                        | Contents                                                                            |
+| --------------------------- | ----------------------------------------------------------------------------------- |
+| `annual_summary.csv`        | One row per sweep config (capex, NPV, IRR, payback, MWh flows, absorption %)        |
+| `report.html`               | Styled, left-aligned HTML report with KPI cards + sortable table + drill-in modals |
+| `report.pdf`                | A4 PDF summary                                                                      |
+| `assumptions.json/.md`      | Everything that fed the run (load metadata, tariff, finance, solar/BESS standard assumptions) |
+| `cashflows/<config>.xlsx`   | Per-config financial model (Summary · Cashflow · Capex · Cost breakdown · Tariff alternatives) |
+| `tariff_selection.json`     | Detail behind the auto-selected tariff: every candidate with eligibility reason and priced annual cost |
+| `cost_stack.json`           | Baseline grid-import cost stack for the load                                       |
+| `sizing_sweep.json`         | Machine-readable sweep result                                                       |
+| `calendar_map.csv`          | Year-1 → year-N timestamp map used by the replay                                    |
+
+Batch mode produces `batch_outputs/<YYYYMMDD-HHMMSS>_<batch>/` with the same
+bundle per project plus `batch_summary.html`, `batch_summary.pdf`, and
+`batch_index.json` at the root showing the top 3 configs per project.
+
+---
+
+## Project layout
+
+```
+src/wem_solar_bess_optimiser/
+  api.py                       # public Python API (used by CLI + agents)
+  cli.py                       # JSON CLI: `wem-sizer`
+  batch.py                     # batch-mode driver
+  domain/types.py              # pydantic v2 models
+  io/                          # CSV, NEM12 (via nemreader), XLSX/HTML/PDF exporter
+  cost_stack/                  # YAML loader, stack orchestrator, network charges,
+                               # tariff_selection.py (cheapest non-res picker)
+  solar/                       # profile sources (synthetic, PVGIS, user CSV), AC model
+  bess/                        # rule + LP dispatchers, AC/DC coupling
+  optimiser/                   # year-1 eval, sweep, replay, finance
+  tui/                         # main optimiser TUI (batch prompt on home screen)
+  tui_cost_stack/              # standalone cost-stack TUI
+  tui_yaml/                    # YAML editor TUI (Enter to edit, Ctrl-S save, F5 validate)
+  utils/                       # interval/FY/cap-year helpers, calendar map
+  data/                        # vendored Western Power price list + cost-stack template
+scripts/
+  anomaly_check.py             # full-pipeline plausibility checks (gates CI)
+  new_run_dir.py               # create timestamped outputs/ folder
+tests/
+  unit/                        # pytest unit tests (90+)
+  integration/                 # end-to-end test against the 500 MWh factory fixture
+  fixtures/                    # synthetic factory load CSV + sample NEM12 + makers
+```
+
+---
+
+## Testing
+
+```bash
+pytest                                     # full suite
+pytest tests/integration -x                # just the end-to-end test
+WEM_PROJECT_LIFE_YEARS=10 pytest tests/integration   # override horizon
+WEM_TARIFF=RT19 pytest tests/integration   # force a specific tariff
+```
+
+`scripts/anomaly_check.py` runs end-to-end on any load file (defaults to the
+factory fixture) and prints PASS / WARN / FAIL for ~25 plausibility checks.
+CI can gate on its exit code (= number of FAILs).
+
+---
+
+## Known limitations / non-defaults
+
+- **IRCR window-proxy** is the default (no AEMO CSV fetch). Switch to
+  `actual_12_peak` in the cost-stack YAML when you have the data.
+- **`fy_end` for tariff selection**: the latest interval's FY is used, then the
+  selector falls back to the latest vendored FY if that doesn't have a price
+  list — so cost calc doesn't silently collapse to the fallback tariff.
+- **Default capex** ($1600/kW solar, $500/kWh BESS, $20k fixed BoS) is
+  conservative. Edit in the YAML or override via `FinanceConfig`. The fixed
+  BoS is **excluded** from the no-renewables baseline so the baseline NPV is
+  a true zero-cost reference.
+- The factory fixture's 64 kVA peak is below the 120 kVA threshold of every
+  energy-only LV non-residential tariff, so `--no-demand-tariffs` may return
+  no eligible tariff for medium-sized C&I customers. The selector reports the
+  per-tariff disqualifying reason rather than silently falling back.
+
+---
+
+## License
+
+See `LICENSE` (or repo metadata) — internal project, distributed alongside
+[`wp_tariff_calculator`](https://github.com/dlinhle/wem-electricity-price-calculator).

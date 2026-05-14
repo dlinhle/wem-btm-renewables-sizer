@@ -1,0 +1,280 @@
+"""Project-life replay using the year-1 dispatch pattern. SPEC §7.5."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+import pandas as pd
+
+from ..bess.model import apply_coupling_topology
+from ..cost_stack.stack import compute_cost_stack
+from ..domain.types import (
+    BESSConfig,
+    CostStackInputs,
+    FinanceConfig,
+    SiteStandingData,
+    SolarConfig,
+)
+from ..utils.calendar_map import build_calendar_map, remap_series
+from .finance import (
+    compute_capex_year0,
+    irr as irr_fn,
+    npv as npv_fn,
+    payback_years,
+)
+from .year1 import Year1Result
+
+
+@dataclass
+class AnnualKPI:
+    """Energy + financial KPIs for one operating year."""
+
+    year: int  # 1-indexed; year 0 is the capex-only period
+    load_kwh: float
+    grid_import_kwh: float
+    grid_export_kwh: float
+    solar_generation_kwh: float
+    solar_self_consumption_kwh: float
+    solar_export_kwh: float
+    solar_absorbed_kwh: float          # generation - export
+    bess_charge_kwh: float
+    bess_discharge_kwh: float
+    renewable_supplied_kwh: float       # load - grid_import (>= 0)
+    absorption_pct: Optional[float]     # solar_absorbed / solar_generation
+    penetration_pct: float              # renewable_supplied / load
+    ircr_capacity_mw: float
+    baseline_cost_aud: float
+    with_system_cost_aud: float
+    savings_aud: float
+    opex_aud: float
+    cashflow_aud: float
+
+
+@dataclass
+class ProjectLifeResult:
+    capex_aud: float
+    capex_breakdown: dict
+    opex_by_year: list[float]
+    savings_by_year: list[float]
+    cashflows: list[float]
+    npv_aud: float
+    irr: Optional[float]
+    payback_years: Optional[float]
+    network_fy_fallback_years: list[int]
+    annual_kpi_by_year: list[AnnualKPI] = field(default_factory=list)
+
+
+def _opex_year(finance: FinanceConfig, solar: SolarConfig, bess: BESSConfig, y: int) -> float:
+    """Annual opex (nominal AUD, escalated). ``y`` is 0-indexed (yr-1 = y=0)."""
+    base = finance.opex_solar_per_kw_year * solar.dc_kw + finance.opex_bess_per_kwh_year * bess.energy_kwh
+    return base * (1 + finance.opex_escalation_pct / 100.0) ** y
+
+
+def _ircr_mw_from_methodology(methodology: dict) -> float:
+    by_cap = methodology.get("ircr", {}).get("by_cap_year", {})
+    if not by_cap:
+        return 0.0
+    caps = [
+        info["median_mw"]
+        * info["tdl"]
+        * info["total"]
+        * (1.0 + info["srcc_pct"] / 100.0)
+        for info in by_cap.values()
+    ]
+    return float(sum(caps) / len(caps)) if caps else 0.0
+
+
+def _kpi_for_year(
+    *,
+    year: int,
+    load_kwh: float,
+    grid_import_kwh: float,
+    grid_export_kwh: float,
+    solar_generation_kwh: float,
+    solar_self_consumption_kwh: float,
+    solar_export_kwh: float,
+    bess_charge_kwh: float,
+    bess_discharge_kwh: float,
+    baseline_cost: float,
+    with_system_cost: float,
+    ircr_mw: float,
+    opex: float,
+) -> AnnualKPI:
+    absorbed = max(0.0, solar_generation_kwh - solar_export_kwh)
+    absorption: Optional[float] = (
+        100.0 * absorbed / solar_generation_kwh
+        if solar_generation_kwh > 1e-6 else None
+    )
+    renewable_supplied = max(0.0, load_kwh - grid_import_kwh)
+    penetration = (
+        100.0 * renewable_supplied / load_kwh if load_kwh > 1e-6 else 0.0
+    )
+    savings = baseline_cost - with_system_cost
+    return AnnualKPI(
+        year=year,
+        load_kwh=load_kwh,
+        grid_import_kwh=grid_import_kwh,
+        grid_export_kwh=grid_export_kwh,
+        solar_generation_kwh=solar_generation_kwh,
+        solar_self_consumption_kwh=solar_self_consumption_kwh,
+        solar_export_kwh=solar_export_kwh,
+        solar_absorbed_kwh=absorbed,
+        bess_charge_kwh=bess_charge_kwh,
+        bess_discharge_kwh=bess_discharge_kwh,
+        renewable_supplied_kwh=renewable_supplied,
+        absorption_pct=absorption,
+        penetration_pct=penetration,
+        ircr_capacity_mw=ircr_mw,
+        baseline_cost_aud=baseline_cost,
+        with_system_cost_aud=with_system_cost,
+        savings_aud=savings,
+        opex_aud=opex,
+        cashflow_aud=savings - opex,
+    )
+
+
+def project_life_replay(
+    year1: Year1Result,
+    site: SiteStandingData,
+    cost_inputs: CostStackInputs,
+    finance: FinanceConfig,
+    tariff: str,
+    project_start: pd.Timestamp,
+) -> ProjectLifeResult:
+    n_years = finance.project_life_years
+    cy0 = project_start.year
+    capex, capex_breakdown = compute_capex_year0(
+        finance, year1.solar, year1.bess, cy0, cost_inputs.stc.phaseout_year
+    )
+
+    # ---- Year-1 KPI (compute baseline + with-system for fidelity) ---------
+    year1_original_load = _original_load_series(year1)
+    y1_baseline = compute_cost_stack(year1_original_load, site, cost_inputs, tariff=tariff)
+    annual_kpis: list[AnnualKPI] = [
+        _kpi_for_year(
+            year=1,
+            load_kwh=float(year1_original_load.sum()),
+            grid_import_kwh=float(year1.grid_import_kwh.sum()),
+            grid_export_kwh=float(year1.grid_export_kwh.sum()),
+            solar_generation_kwh=float(year1.solar_ac_kwh.sum()),
+            solar_self_consumption_kwh=float(year1.annual_solar_self_consumption_kwh),
+            solar_export_kwh=float(year1.grid_export_kwh.sum()),
+            bess_charge_kwh=float(year1.bess_charge_kwh.sum()),
+            bess_discharge_kwh=float(year1.bess_discharge_kwh.sum()),
+            baseline_cost=y1_baseline.total_aud,
+            with_system_cost=year1.with_system_cost_year1,
+            ircr_mw=year1.ircr_capacity_mw,
+            opex=_opex_year(finance, year1.solar, year1.bess, 0),
+        )
+    ]
+    savings_by_year: list[float] = [year1.savings_year1]
+    network_fallback_years: list[int] = []
+    year1_idx = year1.grid_import_kwh.index
+
+    # ---- Years 2..N replay -------------------------------------------------
+    for y in range(1, n_years):
+        start_y = project_start + pd.DateOffset(years=y)
+        end_y = start_y + pd.DateOffset(years=1)
+        try:
+            cmap = build_calendar_map(year1_idx, start_y, end_y)
+        except ValueError:
+            break
+        load_y = remap_series(year1_original_load, cmap)
+        solar_y = remap_series(year1.solar_ac_kwh, cmap)
+        charge_y = remap_series(year1.bess_charge_kwh, cmap)
+        disc_y = remap_series(year1.bess_discharge_kwh, cmap)
+        solar_fac = (1 - year1.solar.degradation_pct_per_year / 100.0) ** y
+        bess_fac = (1 - year1.bess.degradation_pct_per_year / 100.0) ** y
+        if year1.bess.augmentation_year is not None and y >= year1.bess.augmentation_year:
+            bess_fac = 1.0
+        solar_y = solar_y * solar_fac
+        charge_y = charge_y * bess_fac
+        disc_y = disc_y * bess_fac
+        imp_y, exp_y = apply_coupling_topology(solar_y, charge_y, disc_y, load_y, year1.bess)
+        baseline_y = compute_cost_stack(load_y, site, cost_inputs, tariff=tariff)
+        with_y = compute_cost_stack(
+            imp_y, site, cost_inputs, tariff=tariff, export_kwh_30min=exp_y
+        )
+        savings_y = baseline_y.total_aud - with_y.total_aud
+        savings_by_year.append(savings_y)
+        for entry in with_y.methodology.get("network_per_fy", []):
+            if entry.get("fallback"):
+                network_fallback_years.append(entry["fy_end"])
+        ircr_mw = _ircr_mw_from_methodology(with_y.methodology)
+        # Solar self-consumption = solar_y delivered to load, not exported and
+        # not directly charged to BESS. Approximation: solar - export - charge,
+        # floored at 0 (BESS charge can have grid origins if allow_grid_charge).
+        solar_self = float(
+            (solar_y - exp_y - charge_y).clip(lower=0.0).sum()
+        )
+        annual_kpis.append(_kpi_for_year(
+            year=y + 1,
+            load_kwh=float(load_y.sum()),
+            grid_import_kwh=float(imp_y.sum()),
+            grid_export_kwh=float(exp_y.sum()),
+            solar_generation_kwh=float(solar_y.sum()),
+            solar_self_consumption_kwh=solar_self,
+            solar_export_kwh=float(exp_y.sum()),
+            bess_charge_kwh=float(charge_y.sum()),
+            bess_discharge_kwh=float(disc_y.sum()),
+            baseline_cost=baseline_y.total_aud,
+            with_system_cost=with_y.total_aud,
+            ircr_mw=ircr_mw,
+            opex=_opex_year(finance, year1.solar, year1.bess, y),
+        ))
+
+    # Pad early break.
+    while len(savings_by_year) < n_years:
+        savings_by_year.append(savings_by_year[-1])
+        # Repeat the last KPI for the padded years so visualisations stay sane.
+        if annual_kpis:
+            annual_kpis.append(annual_kpis[-1])
+
+    opex_stream = [_opex_year(finance, year1.solar, year1.bess, y) for y in range(n_years)]
+    aug_year = year1.bess.augmentation_year
+    cashflows = [-capex]
+    for y in range(n_years):
+        cf = savings_by_year[y] - opex_stream[y]
+        if aug_year is not None and y + 1 == aug_year:
+            aug_capex_y = (
+                year1.bess.augmentation_capex_per_kwh
+                * year1.bess.energy_kwh
+                * (1 + finance.opex_escalation_pct / 100.0) ** y
+            )
+            cf -= aug_capex_y
+        cashflows.append(cf)
+        # Patch the recorded KPI's cashflow with any augmentation deduction.
+        if y < len(annual_kpis):
+            annual_kpis[y].cashflow_aud = cf
+            annual_kpis[y].opex_aud = opex_stream[y]
+    return ProjectLifeResult(
+        capex_aud=capex,
+        capex_breakdown=capex_breakdown,
+        opex_by_year=opex_stream,
+        savings_by_year=savings_by_year,
+        cashflows=cashflows,
+        npv_aud=npv_fn(cashflows, finance.discount_rate),
+        irr=irr_fn(cashflows),
+        payback_years=payback_years(cashflows),
+        network_fy_fallback_years=sorted(set(network_fallback_years)),
+        annual_kpi_by_year=annual_kpis,
+    )
+
+
+def _original_load_series(year1: Year1Result) -> pd.Series:
+    """Reconstruct year-1 original load from the dispatch artefacts.
+
+    Energy balance from ``apply_coupling_topology``::
+
+        net = load + bess_charge - solar_ac - bess_discharge
+        grid_import - grid_export = net
+
+    so ``load = grid_import - grid_export - bess_charge + solar_ac + bess_discharge``.
+    """
+    return (
+        year1.grid_import_kwh
+        - year1.grid_export_kwh
+        - year1.bess_charge_kwh
+        + year1.bess_discharge_kwh
+        + year1.solar_ac_kwh
+    )

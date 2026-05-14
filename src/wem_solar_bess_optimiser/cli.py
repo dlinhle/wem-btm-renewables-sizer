@@ -1,0 +1,330 @@
+"""Agent-friendly JSON CLI: ``wem-sizer``.
+
+Sub-commands:
+  * ``select-tariff``    — pick cheapest eligible non-residential tariff
+  * ``cost-stack``       — full grid-import cost stack with per-component breakdown
+  * ``size``             — full sizing sweep + project-life NPV/IRR
+  * ``anomaly-check``    — plausibility checks on the full pipeline (pass/warn/fail)
+
+Every sub-command emits JSON on stdout. Errors go to stderr with a non-zero
+exit code; the JSON envelope is ``{"error": "...", "kind": "..."}``.
+
+Designed to be invoked by humans, scripts, **and AI agents**. See AGENTS.md
+for an annotated tool specification.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict, is_dataclass
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from .api import (
+    DEFAULT_COST_STACK_YAML,
+    compute_cost_stack,
+    load_profile,
+    run_sizing_sweep,
+    select_tariff,
+)
+from .batch import run_batch
+
+
+def _to_jsonable(obj: Any) -> Any:
+    """Best-effort coercion of any structure into JSON-safe primitives."""
+    if obj is None or isinstance(obj, (bool, int, float, str)):
+        return obj
+    if isinstance(obj, Path):
+        return str(obj)
+    if is_dataclass(obj):
+        return _to_jsonable(asdict(obj))
+    if isinstance(obj, dict):
+        return {k: _to_jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_to_jsonable(v) for v in obj]
+    if isinstance(obj, pd.Timestamp):
+        return obj.isoformat()
+    return str(obj)
+
+
+def _emit(payload: Any) -> None:
+    json.dump(_to_jsonable(payload), sys.stdout, indent=2, ensure_ascii=False)
+    sys.stdout.write("\n")
+
+
+def _err(kind: str, message: str) -> int:
+    json.dump({"error": message, "kind": kind}, sys.stderr, indent=2)
+    sys.stderr.write("\n")
+    return 2
+
+
+# ---------------------------------------------------------------------------
+# Sub-commands
+# ---------------------------------------------------------------------------
+
+
+def _cmd_select_tariff(args: argparse.Namespace) -> int:
+    try:
+        load = load_profile(args.load, nmi=args.nmi)
+        result = select_tariff(
+            load,
+            voltage=args.voltage,
+            power_factor=args.power_factor,
+            exclude_demand_tariffs=args.no_demand_tariffs,
+            include_rt5_rt6=not args.exclude_rt5_rt6,
+        )
+        _emit(result)
+        return 0
+    except Exception as exc:
+        return _err(type(exc).__name__, str(exc))
+
+
+def _cmd_cost_stack(args: argparse.Namespace) -> int:
+    try:
+        load = load_profile(args.load, nmi=args.nmi)
+        summary = compute_cost_stack(
+            load,
+            tariff=args.tariff,
+            yaml_path=args.yaml or DEFAULT_COST_STACK_YAML,
+            voltage=args.voltage,
+            power_factor=args.power_factor,
+            exclude_demand_tariffs=args.no_demand_tariffs,
+            include_rt5_rt6=not args.exclude_rt5_rt6,
+        )
+        _emit(summary)
+        return 0
+    except Exception as exc:
+        return _err(type(exc).__name__, str(exc))
+
+
+def _cmd_size(args: argparse.Namespace) -> int:
+    try:
+        load = load_profile(args.load, nmi=args.nmi)
+        out_dir = Path(args.output_dir) if args.output_dir else None
+        summary = run_sizing_sweep(
+            load,
+            solar_kw_range=tuple(args.solar_kw_range),
+            bess_kwh_range=tuple(args.bess_kwh_range),
+            project_life_years=args.project_life_years,
+            tariff=args.tariff,
+            yaml_path=args.yaml or DEFAULT_COST_STACK_YAML,
+            voltage=args.voltage,
+            power_factor=args.power_factor,
+            sizing_dispatch=args.dispatch,
+            output_dir=out_dir,
+            exclude_demand_tariffs=args.no_demand_tariffs,
+            include_rt5_rt6=not args.exclude_rt5_rt6,
+            load_path=args.load,
+            solar_azimuth_deg=args.azimuth,
+            solar_profile_path=args.solar_profile,
+            solar_profile_base_kwp=args.solar_profile_base_kwp,
+            coupling=args.coupling,
+            workers=args.workers,
+        )
+        _emit(summary)
+        return 0
+    except Exception as exc:
+        return _err(type(exc).__name__, str(exc))
+
+
+def _cmd_anomaly_check(args: argparse.Namespace) -> int:
+    # Delegated to scripts/anomaly_check.py — but for JSON output we duplicate
+    # a slim version here rather than parsing the human-formatted output.
+    import importlib
+
+    try:
+        mod = importlib.import_module("scripts.anomaly_check")  # type: ignore
+    except ModuleNotFoundError:
+        # Fall back: load from file path next to the package.
+        root = Path(__file__).resolve().parent.parent.parent
+        anom = root / "scripts" / "anomaly_check.py"
+        if not anom.exists():
+            return _err("FileNotFoundError", f"anomaly_check.py not found at {anom}")
+        import importlib.util as _u
+        spec = _u.spec_from_file_location("anomaly_check", anom)
+        mod = _u.module_from_spec(spec)
+        assert spec.loader
+        spec.loader.exec_module(mod)
+    # Run with stdout captured.
+    n_pass, n_warn, n_fail = mod.run_anomaly_check(
+        Path(args.load),
+        project_life_years=args.project_life_years,
+        exclude_demand_tariffs=args.no_demand_tariffs,
+        tariff_override=args.tariff,
+    )
+    _emit({
+        "pass": n_pass,
+        "warn": n_warn,
+        "fail": n_fail,
+    })
+    return 0 if n_fail == 0 else 1
+
+
+# ---------------------------------------------------------------------------
+# argparse wiring
+# ---------------------------------------------------------------------------
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="wem-sizer", description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def _add_load(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--load", required=True, help="path to load CSV or NEM12 file")
+        p.add_argument("--nmi", default=None, help="NEM12 only: NMI to select")
+        p.add_argument("--voltage", default="LV", choices=["LV", "HV"])
+        p.add_argument("--power-factor", type=float, default=0.95)
+        p.add_argument("--no-demand-tariffs", action="store_true",
+                       help="exclude metered/contract demand tariffs from auto-selection")
+        p.add_argument(
+            "--exclude-rt5-rt6", action="store_true",
+            help="exclude the RT5/RT6 metered demand tariffs from auto-selection. "
+                 "Recommended when the load is forecast or synthetic — RT5/RT6 step "
+                 "their daily fixed charge by the rolling 12-month peak kVA, which "
+                 "is unreliable on non-metered data. RT5/RT6 are included by default.",
+        )
+
+    ps = sub.add_parser("select-tariff", help="pick cheapest eligible non-residential tariff")
+    _add_load(ps)
+    ps.set_defaults(func=_cmd_select_tariff)
+
+    pc = sub.add_parser("cost-stack", help="full grid-import cost stack breakdown")
+    _add_load(pc)
+    pc.add_argument("--tariff", default=None,
+                    help="override auto-selection with explicit tariff code")
+    pc.add_argument("--yaml", default=None, help="cost-stack YAML override")
+    pc.set_defaults(func=_cmd_cost_stack)
+
+    pz = sub.add_parser("size", help="sizing sweep + project-life NPV/IRR")
+    _add_load(pz)
+    pz.add_argument("--tariff", default=None)
+    pz.add_argument("--yaml", default=None)
+    pz.add_argument("--project-life-years", type=int, default=20)
+    pz.add_argument("--solar-kw-range", nargs=3, type=float,
+                    metavar=("MIN", "MAX", "STEP"), default=[0.0, 500.0, 50.0])
+    pz.add_argument("--bess-kwh-range", nargs=3, type=float,
+                    metavar=("MIN", "MAX", "STEP"), default=[0.0, 500.0, 50.0])
+    pz.add_argument("--dispatch", default="rule", choices=["rule", "lp"])
+    pz.add_argument("--output-dir", default=None,
+                    help="if given, write CSV/HTML/PDF + calendar_map.csv here")
+    pz.add_argument(
+        "--azimuth", type=int, default=0,
+        help="solar array azimuth in degrees (0 = North, 90 = East, etc.). "
+             "Selects the closest solar_base_data/<az>/ helioscope CSV. "
+             "Ignored when --solar-profile is given.",
+    )
+    pz.add_argument(
+        "--solar-profile", default=None,
+        help="path to a specific helioscope CSV "
+             "(typically inputs/solar_profiles/<file>.csv). "
+             "Takes priority over --azimuth.",
+    )
+    pz.add_argument(
+        "--solar-profile-base-kwp", type=float, default=100.0,
+        help="DC kWp the supplied helioscope CSV represents (default 100).",
+    )
+    pz.add_argument(
+        "--coupling", default="AC", choices=["AC", "DC"],
+        help="Solar + BESS coupling topology (default AC).",
+    )
+    pz.add_argument(
+        "--workers", type=int, default=1,
+        help="Parallel worker processes for the sweep grid (default 1 = serial). "
+             "Each (solar, BESS) cell is independent, so scaling is near-linear "
+             "up to physical cores. Use 0 or 1 to disable.",
+    )
+    pz.set_defaults(func=_cmd_size)
+
+    pa = sub.add_parser("anomaly-check", help="run plausibility checks on the full pipeline")
+    pa.add_argument("--load", required=True)
+    pa.add_argument("--project-life-years", type=int, default=20)
+    pa.add_argument("--no-demand-tariffs", action="store_true")
+    pa.add_argument("--tariff", default=None)
+    pa.set_defaults(func=_cmd_anomaly_check)
+
+    pb = sub.add_parser("batch", help="iterate batch_inputs/ projects → batch_outputs/<batch>/")
+    pb.add_argument("--batch-inputs", default="batch_inputs", help="root folder of project subdirs")
+    pb.add_argument("--batch-outputs", default="batch_outputs", help="where to write the run")
+    pb.add_argument("--name", default=None, help="batch name (default random adjective-animal)")
+    pb.add_argument("--project-life-years", type=int, default=20)
+    pb.add_argument("--solar-kw-range", nargs=3, type=float,
+                    metavar=("MIN", "MAX", "STEP"), default=[0.0, 500.0, 50.0])
+    pb.add_argument("--bess-kwh-range", nargs=3, type=float,
+                    metavar=("MIN", "MAX", "STEP"), default=[0.0, 500.0, 50.0])
+    pb.add_argument("--dispatch", default="rule", choices=["rule", "lp"])
+    pb.add_argument("--voltage", default="LV", choices=["LV", "HV"])
+    pb.add_argument("--power-factor", type=float, default=0.95)
+    pb.add_argument("--no-demand-tariffs", action="store_true")
+    pb.add_argument(
+        "--exclude-rt5-rt6", action="store_true",
+        help="exclude RT5/RT6 metered demand tariffs from auto-selection "
+             "for every project. Recommended when batch loads are forecast/synthetic.",
+    )
+    pb.add_argument(
+        "--workers", type=int, default=1,
+        help="Parallel worker processes for each project's sweep grid (default 1).",
+    )
+    pb.set_defaults(func=_cmd_batch)
+
+    return ap
+
+
+def _cmd_batch(args: argparse.Namespace) -> int:
+    try:
+        batch_inputs = Path(args.batch_inputs).resolve()
+        batch_outputs = Path(args.batch_outputs).resolve()
+        batch_outputs.mkdir(parents=True, exist_ok=True)
+        result = run_batch(
+            batch_inputs=batch_inputs,
+            batch_outputs=batch_outputs,
+            batch_name=args.name,
+            solar_kw_range=tuple(args.solar_kw_range),
+            bess_kwh_range=tuple(args.bess_kwh_range),
+            project_life_years=args.project_life_years,
+            voltage=args.voltage,
+            power_factor=args.power_factor,
+            dispatch=args.dispatch,
+            exclude_demand_tariffs=args.no_demand_tariffs,
+            include_rt5_rt6=not args.exclude_rt5_rt6,
+            workers=args.workers,
+            progress=lambda stage, msg: print(f"[{stage}] {msg}", file=sys.stderr),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _err(type(exc).__name__, str(exc))
+    _emit({
+        "batch_name": result.batch_name,
+        "batch_dir": str(result.batch_dir),
+        "started_at": result.started_at,
+        "finished_at": result.finished_at,
+        "n_projects": len(result.projects),
+        "succeeded": sum(1 for p in result.projects if p.success),
+        "failed": sum(1 for p in result.projects if not p.success),
+        "summary_html": str(result.batch_dir / "batch_summary.html"),
+        "summary_pdf": str(result.batch_dir / "batch_summary.pdf"),
+        "index_json": str(result.batch_dir / "batch_index.json"),
+        "projects": [
+            {
+                "name": p.name, "success": p.success,
+                "output_dir": str(p.output_dir),
+                "best_npv_aud": p.best_npv_aud,
+                "best_solar_kw": p.best_solar_kw,
+                "best_bess_kwh": p.best_bess_kwh,
+                "error": p.error,
+            }
+            for p in result.projects
+        ],
+    })
+    return 0 if all(p.success for p in result.projects) else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = _build_parser()
+    args = ap.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
