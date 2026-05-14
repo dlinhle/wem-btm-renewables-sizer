@@ -207,12 +207,26 @@ def demand_length_charge_aud(
 
 # ---------------------------------------------------------------------------
 # RT7/RT8 administration charges — Table 8.17.
+# Flat daily charge in cents/day, tier-banded by chargeable demand.
+# NOTE: these values may be 2024-25 vintage (~89% of the published 2025-26
+# rates per the audit). Refresh against the PDF in a follow-up commit.
 # ---------------------------------------------------------------------------
 
 RT7_RT8_ADMIN_C_PER_DAY: dict[str, float] = {
     "LT_7000": 5554.558,
     "GE_7000": 9673.888,
 }
+
+
+# ---------------------------------------------------------------------------
+# RT8 LV component — Table 8.18.
+# RT8 customers connect at LV rather than HV at the zone substation, so they
+# pay an additional fixed + per-kVA daily charge on top of the RT7-style
+# structure (PDF §5.6.1c-d).
+# ---------------------------------------------------------------------------
+
+RT8_LV_FIXED_C_PER_DAY: float = 1294.562
+RT8_LV_VARIABLE_C_PER_KVA_DAY: float = 12.622
 
 
 # ---------------------------------------------------------------------------

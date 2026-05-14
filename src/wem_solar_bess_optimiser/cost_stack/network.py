@@ -356,6 +356,8 @@ class NetworkCostBreakdown:
     demand_aud: float
     metering_aud: float
     length_charge_aud: float
+    admin_aud: float             # RT7/RT8 only — Table 8.17
+    rt8_lv_aud: float            # RT8 only — Table 8.18
     discount_aud: float          # signed: positive number → reduction
     total_aud: float
     peak_demand_used: float
@@ -431,6 +433,16 @@ def network_annual_cost(
         kwh, basis, tariff, assumed_power_factor,
     )
 
+    # ---- RT7/RT8: floor chargeable demand at CMD (contracted max demand) -
+    # PDF §5.5.1, §5.6.1 — zone-substation tariffs bill against "no less than
+    # CMD" for the chargeable demand. When the site supplies cmd_kVA, take
+    # max(measured peak, CMD) as the value driving tier selection, demand
+    # charge, length charge, and the admin tier below. When cmd_kVA is None
+    # (the common BTM-sizing case), fall back to the measured peak — no
+    # behaviour change versus before this commit.
+    if tariff in {"RT7", "RT8"} and cmd_kVA is not None and cmd_kVA > peak:
+        peak = float(cmd_kVA)
+
     # ---- Pick tier (tiered tariffs only — non-tiered get the single tier) -
     # The tier bands for RT5/6/7/8 are published in kVA. Those tariffs are
     # always kVA-billed (peak_unit == "kVA"), so passing ``peak`` directly is
@@ -494,9 +506,29 @@ def network_annual_cost(
         # Discount applies to the DEMAND component only (workbook formula).
         discount_aud = (demand_c / 100.0) * discount_share
 
+    # ---- RT7/RT8 administration charge (PDF Table 8.17) ----------------
+    # Flat daily charge by chargeable-demand tier. The constant existed in
+    # wp_tariff_reference but was never billed prior to this commit.
+    admin_aud = 0.0
+    if tariff in {"RT7", "RT8"}:
+        admin_tier = "GE_7000" if peak >= 7000.0 else "LT_7000"
+        admin_aud = _wp.RT7_RT8_ADMIN_C_PER_DAY[admin_tier] * days / 100.0
+
+    # ---- RT8 LV component (PDF Table 8.18, §5.6.1c-d) ------------------
+    # RT8 connects at LV rather than HV at the zone substation, so a
+    # fixed + per-kVA daily LV charge applies on top of the RT7 structure.
+    rt8_lv_aud = 0.0
+    if tariff == "RT8":
+        rt8_lv_aud = (
+            _wp.RT8_LV_FIXED_C_PER_DAY * days
+            + _wp.RT8_LV_VARIABLE_C_PER_KVA_DAY * peak * days
+        ) / 100.0
+
     total_aud = (
         (fixed_c + energy_c + demand_c + metering_c) / 100.0
         + length_charge_aud
+        + admin_aud
+        + rt8_lv_aud
         - discount_aud
     )
     breakdown = NetworkCostBreakdown(
@@ -508,6 +540,8 @@ def network_annual_cost(
         demand_aud=demand_c / 100.0,
         metering_aud=metering_c / 100.0,
         length_charge_aud=length_charge_aud,
+        admin_aud=admin_aud,
+        rt8_lv_aud=rt8_lv_aud,
         discount_aud=discount_aud,
         total_aud=total_aud,
         peak_demand_used=peak,
