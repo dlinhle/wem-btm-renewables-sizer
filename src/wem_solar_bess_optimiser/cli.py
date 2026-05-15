@@ -124,6 +124,7 @@ def _cmd_size(args: argparse.Namespace) -> int:
             solar_profile_base_kwp=args.solar_profile_base_kwp,
             coupling=args.coupling,
             workers=args.workers,
+            auto_range=bool(getattr(args, "auto_range", False)),
             progress=progress_cb,
         )
         _emit(summary)
@@ -243,6 +244,12 @@ def _build_parser() -> argparse.ArgumentParser:
              "Each (solar, BESS) cell is independent, so scaling is near-linear "
              "up to physical cores. Use 0 or 1 to disable.",
     )
+    pz.add_argument(
+        "--auto-range", action="store_true",
+        help="Auto-pick --solar-kw-range and --bess-kwh-range from the load "
+             "profile (solar max ≈ peak demand, bess max ≈ peak × 2h, "
+             "step 50). Overrides the explicit range arguments.",
+    )
     pz.set_defaults(func=_cmd_size)
 
     pa = sub.add_parser("anomaly-check", help="run plausibility checks on the full pipeline")
@@ -278,6 +285,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "--workers", type=int, default=1,
         help="Parallel worker processes for each project's sweep grid (default 1).",
     )
+    pb.add_argument(
+        "--no-auto-range", action="store_true",
+        help="Disable per-project auto-suggestion of --solar-kw-range and "
+             "--bess-kwh-range. By default the batch CLI scales the sweep "
+             "grid per-site to peak demand × 2h BESS, which keeps each "
+             "project's sweep tight.",
+    )
     pb.set_defaults(func=_cmd_batch)
 
     return ap
@@ -301,7 +315,8 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             exclude_demand_tariffs=args.no_demand_tariffs,
             include_rt5_rt6=not args.exclude_rt5_rt6,
             workers=args.workers,
-            progress=lambda stage, msg: print(f"[{stage}] {msg}", file=sys.stderr),
+            auto_range=not bool(getattr(args, "no_auto_range", False)),
+            progress=lambda stage, msg: print(f"[{stage}] {msg}", file=sys.stderr, flush=True),
         )
     except Exception as exc:  # noqa: BLE001
         return _err(type(exc).__name__, str(exc))

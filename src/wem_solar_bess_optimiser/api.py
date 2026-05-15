@@ -48,6 +48,72 @@ from .utils.calendar_map import build_calendar_map
 from .utils.intervals import fy_end_for
 
 
+# ---------------------------------------------------------------------------
+# Sweep-range auto-suggestion
+# ---------------------------------------------------------------------------
+
+
+def suggest_sweep_ranges(
+    load: pd.Series,
+    step_kw: float = 50.0,
+    bess_hours_at_peak: float = 2.0,
+    abs_max_kw: float = 2000.0,
+    abs_max_bess_kwh: float = 4000.0,
+) -> tuple[tuple[float, float, float], tuple[float, float, float], dict[str, float]]:
+    """Suggest (solar_kw_range, bess_kwh_range, diagnostics) for a load profile.
+
+    Heuristic — small enough to be transparent, large enough to cover the
+    economically interesting sizes for behind-the-meter solar+BESS:
+
+    * **Solar** max ≈ the site's 30-min peak demand (kW). Sizes above peak
+      mostly export at the low FiT and rarely improve NPV, so the upper
+      bound is set at peak and rounded up to the next ``step_kw``.
+    * **BESS** energy max ≈ ``bess_hours_at_peak`` × peak. Two hours captures
+      the bulk of evening-peak shifting opportunities without producing a
+      grid of unhelpful oversized configs.
+
+    The lower bound is always 0 so the baseline (no-system) config is
+    included for NPV reference. Returns the diagnostics dict so callers
+    (CLI / batch / report) can show what was inferred.
+    """
+    if load is None or load.empty:
+        # Degenerate input — emit a minimal-but-non-trivial 0/50 grid so the
+        # caller doesn't crash.
+        return (
+            (0.0, step_kw, step_kw),
+            (0.0, step_kw, step_kw),
+            {"peak_kw": 0.0, "avg_kw": 0.0, "annual_mwh": 0.0},
+        )
+    # 30-min kWh → kW: multiply by 2.
+    peak_kw = float(load.max()) * 2.0
+    avg_kw = float(load.mean()) * 2.0
+    annual_mwh = float(load.sum()) / 1000.0
+
+    def _round_up(x: float, step: float) -> float:
+        if x <= 0:
+            return 0.0
+        return float(step) * float(int((x + step - 1e-6) // step))
+
+    solar_max = max(step_kw, min(_round_up(peak_kw, step_kw), abs_max_kw))
+    bess_max = max(
+        step_kw,
+        min(_round_up(peak_kw * bess_hours_at_peak, step_kw), abs_max_bess_kwh),
+    )
+    return (
+        (0.0, solar_max, step_kw),
+        (0.0, bess_max, step_kw),
+        {
+            "peak_kw": peak_kw,
+            "avg_kw": avg_kw,
+            "annual_mwh": annual_mwh,
+            "bess_hours_at_peak": bess_hours_at_peak,
+            "suggested_solar_max_kw": solar_max,
+            "suggested_bess_max_kwh": bess_max,
+            "step_kw": step_kw,
+        },
+    )
+
+
 __all__ = [
     "load_profile",
     "select_tariff",
@@ -299,6 +365,7 @@ def run_sizing_sweep(
     solar_profile_base_kwp: float = 100.0,
     coupling: Literal["AC", "DC"] = "AC",
     workers: int = 1,
+    auto_range: bool = False,
     progress=None,
 ) -> SweepSummary:
     """Run a sweep over ``(solar_kw, bess_kwh)`` and return JSON-friendly results.
@@ -367,6 +434,23 @@ def run_sizing_sweep(
         solar_prof = synthetic_profile(load.index, annual_kwh_per_kw=1650.0)
     if project_start is None:
         project_start = pd.Timestamp(load.index[0]).normalize()
+    range_diagnostics: dict[str, float] = {}
+    if auto_range:
+        solar_kw_range, bess_kwh_range, range_diagnostics = suggest_sweep_ranges(load)
+        if progress:
+            progress(
+                "range",
+                "auto: solar 0-{:.0f} kW step {:.0f}, bess 0-{:.0f} kWh step {:.0f} "
+                "(peak {:.0f} kW, avg {:.1f} kW, annual {:.0f} MWh)".format(
+                    range_diagnostics["suggested_solar_max_kw"],
+                    range_diagnostics["step_kw"],
+                    range_diagnostics["suggested_bess_max_kwh"],
+                    range_diagnostics["step_kw"],
+                    range_diagnostics["peak_kw"],
+                    range_diagnostics["avg_kw"],
+                    range_diagnostics["annual_mwh"],
+                ),
+            )
     opt = OptimiserConfig(
         solar_kw_range=solar_kw_range,
         bess_kwh_range=bess_kwh_range,

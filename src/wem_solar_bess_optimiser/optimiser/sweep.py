@@ -283,10 +283,18 @@ def run_sweep(
         if c.year1.renewable_penetration_year1 > best_rp:
             pareto.append(c)
             best_rp = c.year1.renewable_penetration_year1
-    # Stage-2 developer overlay: only for configs with positive self-funded NPV.
+    # Stage-2 developer overlay: only for configs that (a) have positive
+    # self-funded NPV and (b) actually have a non-degenerate system. The
+    # sweep clamps zero-cells to 0.0001 kW/kWh for divide-by-zero safety,
+    # but those are no-system baselines — a PPA price on ~0 renewable kWh
+    # is meaningless. Threshold matches `compute_capex_year0`'s
+    # ``has_real_system`` check (1 kW / 1 kWh).
     dev_cfg = cost_inputs.developer
     if dev_cfg is not None and dev_cfg.enabled:
-        eligible = [c for c in configs if c.npv_aud > 0.0]
+        eligible = [
+            c for c in configs
+            if c.npv_aud > 0.0 and (c.year1.solar.dc_kw >= 1.0 or c.year1.bess.energy_kwh >= 1.0)
+        ]
         if progress:
             progress("stage2", f"computing developer overlay on {len(eligible)} positive-NPV configs")
         t_s2 = time.monotonic()

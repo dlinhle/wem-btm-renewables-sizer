@@ -133,6 +133,7 @@ def run_batch(
     exclude_demand_tariffs: bool = False,
     include_rt5_rt6: bool = True,
     workers: int = 1,
+    auto_range: bool = True,
     progress=lambda *a, **kw: None,
 ) -> BatchResult:
     """Run the sizing pipeline over every project subfolder in ``batch_inputs``.
@@ -171,6 +172,7 @@ def run_batch(
                 include_rt5_rt6=include_rt5_rt6,
                 load_path=load_path,
                 workers=workers,
+                auto_range=auto_range,
                 progress=progress,
             )
             sorted_configs = sorted(sw.configs, key=lambda c: -c.npv_aud)
