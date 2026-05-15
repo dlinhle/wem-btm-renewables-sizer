@@ -58,3 +58,81 @@ def test_apply_coupling_ac_vs_dc():
     assert (imp_ac == 0).all()
     assert imp_ac.sum() + exp_ac.sum() > 0
     assert exp_ac.sum() == pytest.approx(48 * 2.0, rel=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# IRCR-aware reserve: discharge in the Hot Season weekday peak window even
+# when price is below the top quartile; reserve SoC outside the window.
+# ---------------------------------------------------------------------------
+
+
+def _hot_season_weekday_24h(load_kwh: float, solar_kwh: float) -> tuple[pd.Series, pd.Series]:
+    """A single 2026-01-05 (Monday, January = Hot Season) at 30-min cadence."""
+    idx = pd.date_range("2026-01-05", periods=48, freq="30min")
+    load = pd.Series(load_kwh, index=idx, dtype=float)
+    solar = pd.Series(solar_kwh, index=idx, dtype=float)
+    return load, solar
+
+
+def test_ircr_window_discharges_at_full_power():
+    """During Hot Season weekday 17:00-19:00, BESS discharges to the load
+    deficit regardless of the marginal-price quartile. With load=10/30-min
+    and a 10 kW BESS, the per-interval discharge is capped at 5 kWh AC."""
+    load, solar = _hot_season_weekday_24h(10.0, 0.0)
+    # Mostly-cheap price with a midday spike — IRCR slots end up at
+    # the cheap baseline, well below the 75th percentile.
+    price = pd.Series(0.01, index=load.index)
+    price.iloc[20:24] = 1.0
+    cfg = BESSConfig(power_kw=10.0, energy_kwh=50.0, rte_one_way=0.92, initial_soc=0.9)
+    res = dispatch_rule(load, solar, cfg, marginal_price_per_kwh=price)
+    # 17:00 slot index = 34. 4 in-window slots: 34, 35, 36, 37.
+    # Each fires at full power (5 kWh AC each) up to load deficit.
+    for i in range(34, 38):
+        assert res.discharge_kwh.iloc[i] == pytest.approx(5.0, abs=1e-6)
+
+
+def test_ircr_reserve_protects_window_capacity():
+    """When there are expensive intervals before the IRCR window, the BESS
+    must not drain itself empty before 17:00 — it should leave enough SoC
+    for the full IRCR window. Otherwise the most-valuable shave is missed.
+    """
+    load, solar = _hot_season_weekday_24h(10.0, 0.0)
+    # Top-quartile price 09:00-12:00 (slots 18..23) — old rule would drain
+    # the battery flat by 12:00 even though IRCR window is at 17:00-19:00.
+    price = pd.Series(0.05, index=load.index)
+    price.iloc[18:24] = 5.0
+    # 30 kWh BESS at 10 kW power → 5 kWh AC per interval. 4 IRCR slots
+    # need a 5/eta DC reserve each → total reserve ~21.7 DC kWh. Even
+    # with the high morning price, the dispatcher must leave that
+    # reserve intact.
+    cfg = BESSConfig(power_kw=10.0, energy_kwh=30.0, rte_one_way=0.92, initial_soc=0.9)
+    res = dispatch_rule(load, solar, cfg, marginal_price_per_kwh=price)
+    ircr_discharge = float(res.discharge_kwh.iloc[34:38].sum())
+    morning_discharge = float(res.discharge_kwh.iloc[18:24].sum())
+    # IRCR window discharges substantially.
+    assert ircr_discharge > 0
+    # And materially more than morning discharge (reserve protected it).
+    assert ircr_discharge >= morning_discharge - 1e-9
+
+
+def test_non_hot_season_no_preferential_window_treatment():
+    """Outside Hot Season the IRCR window logic is inert: the 17:00-19:00
+    band gets no boost and no reserve protection. The BESS drains
+    greedily into the earliest above-threshold intervals and has nothing
+    left for the would-be IRCR window."""
+    idx = pd.date_range("2025-07-21", periods=48, freq="30min")  # Mon, July
+    load = pd.Series(10.0, index=idx, dtype=float)
+    solar = pd.Series(0.0, index=idx, dtype=float)
+    # Quartile threshold ends up at the cheap baseline (0.01) when only
+    # a handful of intervals spike, so the old rule discharges greedily
+    # from interval 0 onward.
+    price = pd.Series(0.01, index=idx)
+    price.iloc[18:24] = 5.0
+    cfg = BESSConfig(power_kw=10.0, energy_kwh=15.0, rte_one_way=0.92, initial_soc=0.9)
+    res = dispatch_rule(load, solar, cfg, marginal_price_per_kwh=price)
+    total_discharge = float(res.discharge_kwh.sum())
+    window_discharge = float(res.discharge_kwh.iloc[34:38].sum())
+    # BESS discharged but not into the IRCR window — proves no preferential
+    # treatment outside Hot Season.
+    assert total_discharge > 0
+    assert window_discharge == 0

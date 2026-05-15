@@ -81,7 +81,16 @@ def evaluate_year1(
     # cost from the baseline; this is roughly what a smart battery would see.
     price_per_kwh = baseline.per_interval["volumetric_total_aud"].div(year1_load.replace(0, 1e-9))
     if dispatch == "rule":
-        d = dispatch_rule(year1_load, solar_ac, bess, marginal_price_per_kwh=price_per_kwh)
+        # Pass IRCR window info so the rule dispatch can reserve SoC for
+        # the Hot Season weekday peak window (most valuable single
+        # discharge of the year — capped median MW drives IRCR cost).
+        ircr_cfg = cost_inputs.ircr
+        d = dispatch_rule(
+            year1_load, solar_ac, bess,
+            marginal_price_per_kwh=price_per_kwh,
+            ircr_window_start_hhmm=ircr_cfg.window_proxy_override_start_hour or "17:00",
+            ircr_window_end_hhmm=ircr_cfg.window_proxy_override_end_hour or "19:00",
+        )
     else:
         d = dispatch_lp(year1_load, solar_ac, bess, marginal_price_per_kwh=price_per_kwh)
     # With-system cost
