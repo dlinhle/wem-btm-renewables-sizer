@@ -251,13 +251,13 @@ developer:
   min_equity_irr_pct: 11.0                   # floor for ppa_min search
   ppa_escalation_pct: 2.5                    # nominal $/kWh growth p.a. (CPI)
   ppa_sensitivity_points: 11                 # inclusive of min and max
-  # Nominal forward $/kWh-storage for battery replacement capex. The sizer
-  # looks up the rate at the CY containing the start of each replacement year.
-  # Beyond 2042 the escalation_rate_pct extrapolates — set to ~-0.5%/yr to
-  # mirror the late-table flattening.
+  # Nominal $/kWh-storage forecasts for battery replacement capex (already
+  # in nominal AUD — no further escalation applied). The sizer looks up the
+  # rate at the CY containing the start of each replacement year. Beyond
+  # the latest tabulated year the rate is held flat (escalation_rate_pct=0).
   bess_replacement_cost_per_kwh_cy:
     unit: "$/kWh"
-    escalation_rate_pct: -0.5
+    escalation_rate_pct: 0.0
     by_cy:
       2025: 893.33
       2026: 844.14
