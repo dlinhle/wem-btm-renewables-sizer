@@ -14,16 +14,33 @@ service.
   tariff** for a load. Filters available: voltage, peak kVA band, annual MWh,
   exclude metered/contract-demand tariffs.
 - Runs a **(solar kW × BESS kWh) sweep** with rule-based or LP dispatch and a
-  configurable-horizon (default 20 yr) project-life NPV/IRR/payback.
+  configurable-horizon (default 20 yr) project-life NPV/IRR/payback. Supports
+  per-load **auto-range** (`--auto-range`) so the sweep grid scales to peak
+  demand rather than the default 0-500 kW × 0-500 kWh.
+- **Stage 2 — developer overlay.** For every positive-NPV config, computes a
+  PPA-price sensitivity assuming a third-party developer funds capex, charges
+  $/kWh × renewable-supplied-to-load, takes a development fee + annual asset-
+  management fee, replaces the battery from a sinking fund, and raises debt.
+  Bracket: min PPA = lowest price achieving the equity-IRR floor (default
+  11%); max PPA = highest price where year-1 customer net savings ≥ 0.
+  Exposes **Developer Project IRR** (post-fee, pre-debt) and **Equity IRR**
+  (post-debt-service) for each price point. Configurable via the
+  `developer:` block in the cost-stack YAML.
 - Produces a bundle that includes:
-  - `report.html` — interactive sortable table; two click-to-open modals per
-    config (cashflow drill-down + cost breakdown vs baseline + tariff
-    alternatives).
+  - `report.html` — interactive sortable table; **three** click-to-open modals
+    per config (cashflow drill-down + cost breakdown vs baseline + developer
+    PPA-pricing sensitivity with a second-level per-price-point cashflow
+    detail).
   - `report.pdf` — print-ready summary.
-  - `cashflows/<config>.xlsx` — full per-config financial model with sheets:
-    Summary · Cashflow model · Capex breakdown · Cost breakdown · Tariff
-    alternatives.
+  - `cashflows/<config>.xlsx` — full per-config financial model. Stage-1
+    sheets: Summary · Cashflow model · Capex breakdown · Cost breakdown ·
+    Tariff alternatives. When stage-2 is feasible, four more sheets are
+    appended: PPA_Sensitivity · Developer_CF_by_PPA · Debt_Schedule ·
+    Equity_CF_by_PPA.
   - `assumptions.json/.md` — every input that drove the run.
+  - `annual_summary.csv` includes stage-2 columns: `dev_ppa_min_per_kwh`,
+    `dev_ppa_max_per_kwh`, `dev_feasible`. `None`/empty when stage-1 NPV ≤ 0
+    or the developer block is disabled.
 
 ## Preferred surface: `wem-sizer` (JSON CLI)
 
@@ -98,10 +115,18 @@ wem-sizer size --load <PATH> \
                --solar-kw-range 0 500 50 \
                --bess-kwh-range 0 500 50 \
                --project-life-years 20 \
+               [--auto-range] \
                [--dispatch rule|lp] \
                [--tariff <CODE>] \
+               [--workers N] \
                [--output-dir outputs/<NAME>]
 ```
+
+`--auto-range` derives the sweep grid from the load's peak demand
+(solar max ≈ peak, BESS max ≈ peak × 2h, step 50). It overrides the
+explicit `--solar-kw-range`/`--bess-kwh-range` arguments. Useful when
+running many sites of different scales — cuts the typical 121-cell grid
+to ~12 cells for small commercial loads.
 
 Response shape (`SweepSummary`):
 
@@ -133,8 +158,14 @@ per-project bundles and a cross-project HTML + PDF top-3 summary at the root.
 wem-sizer batch [--name <BATCH>] \
                 [--solar-kw-range 0 500 50] \
                 [--bess-kwh-range 0 500 50] \
-                [--project-life-years 20]
+                [--project-life-years 20] \
+                [--workers N] \
+                [--no-auto-range]
 ```
+
+Per-project **auto-range is ON by default** in batch mode (each project's
+sweep grid is sized to its load's peak). Pass `--no-auto-range` to revert
+to the explicit `--solar-kw-range` / `--bess-kwh-range` values.
 
 ### `wem-sizer anomaly-check`
 

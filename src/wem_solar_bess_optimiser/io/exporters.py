@@ -2387,9 +2387,10 @@ _MODAL_SCRIPT = """
     var pp0 = d.price_points[0] || {};
     document.getElementById('developer-modal-title').textContent =
       'PPA pricing sensitivity: ' + c.label;
-    document.getElementById('developer-modal-blurb').textContent =
+    document.getElementById('developer-modal-blurb').innerHTML =
       '$/kWh PPA prices between the equity-IRR floor and the customer-savings cap. '
-      + 'Click a row to see the underlying investor, debt and equity cashflows.';
+      + '<b style="color:#1e3a8a;">Click any row (or its &ldquo;View cashflows&rdquo; button) '
+      + 'to see the underlying investor, debt and equity cashflows.</b>';
     document.getElementById('developer-modal-bracket').innerHTML =
       'Bracket: ppa_min = <b>' + fmtMoneyKwh(d.ppa_min_per_kwh)
       + '</b> &nbsp;·&nbsp; ppa_max = <b>' + fmtMoneyKwh(d.ppa_max_per_kwh) + '</b>'
@@ -2425,13 +2426,14 @@ _MODAL_SCRIPT = """
       ['Y1 customer savings', 'm'], ['% reduction total elec', 1],
       ['Y1 GreenPower', 'm'], ['Y1 PPA paid by customer', 'm'],
       ['Debt $', 'm'], ['Equity $', 'm'], ['LVR %', 1],
+      ['', 'detail'],
     ];
     var thead = '<tr>' + headers.map(function (h) { return '<th>' + h[0] + '</th>'; }).join('') + '</tr>';
     var body = d.price_points.map(function (pp, idx) {
       function pct(v) { return (v == null) ? '\\u2014' : Number(v).toFixed(2) + '%'; }
       var ppaY1 = (pp.ppa_revenue_by_year && pp.ppa_revenue_by_year.length)
         ? pp.ppa_revenue_by_year[0] : 0;
-      return "<tr data-pp='" + idx + "' style='cursor:pointer;'>"
+      return "<tr data-pp='" + idx + "' class='dev-row'>"
         + '<td>' + fmtMoneyKwh(pp.ppa_price_per_kwh) + '</td>'
         + '<td>' + pct(pp.equity_irr_pct) + '</td>'
         + '<td>' + pct(pp.year1_equity_yield_pct) + '</td>'
@@ -2444,6 +2446,8 @@ _MODAL_SCRIPT = """
         + '<td>' + fmtMoney(pp.debt_aud) + '</td>'
         + '<td>' + fmtMoney(pp.equity_aud) + '</td>'
         + '<td>' + pp.lvr_pct.toFixed(2) + '%</td>'
+        + "<td style='text-align:center; font-weight:600; color:#1e3a8a;'>"
+        + "<button class='drill-btn' type='button' data-pp='" + idx + "'>View cashflows →</button></td>"
         + '</tr>';
     }).join('');
     var tbl = document.getElementById('developer-sens');
@@ -2469,29 +2473,135 @@ _MODAL_SCRIPT = """
     return '$' + Number(v).toFixed(4) + '/kWh';
   }
 
-  function _splitSigned(arr) {
-    // Returns [posSeries, negSeries] each length equal to input.
-    // Positive values stay in pos, negatives go to neg (as positive magnitudes).
-    var pos = [], neg = [];
-    for (var i = 0; i < arr.length; i++) {
-      var v = arr[i] || 0;
-      if (v >= 0) { pos.push(v); neg.push(0); }
-      else { pos.push(0); neg.push(-v); }
+  function _niceCeil(x) {
+    // Round x up to a "nice" axis value: 1/2/5 × power of 10.
+    if (x <= 0) return 1;
+    var exp = Math.floor(Math.log10(x));
+    var pow = Math.pow(10, exp);
+    var n = x / pow;
+    var nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+    return nice * pow;
+  }
+
+  function svgCashflowBars(values, opts) {
+    /* Signed-value bar chart for annual cashflows.
+       - bars: gap between (default 25% of slot width)
+       - y-axis: 5 equally-spaced labels across [niceMin, niceMax]
+       - x-axis: one label per bar, no wrapping
+       - hover: each <rect> carries data-year + data-value; tooltip handled in JS
+       opts: {title, posColor, negColor, width, height, tooltipId}            */
+    opts = opts || {};
+    var w = opts.width || 920, h = opts.height || 260;
+    var ml = 64, mr = 18, mt = 30, mb = 38;
+    var iw = w - ml - mr, ih = h - mt - mb;
+    var n = values.length;
+    if (!n) return '<p class="note">No cashflow data.</p>';
+
+    var maxV = 0, minV = 0;
+    for (var i = 0; i < n; i++) {
+      var v = values[i] || 0;
+      if (v > maxV) maxV = v;
+      if (v < minV) minV = v;
     }
-    return [pos, neg];
+    var niceMax = _niceCeil(maxV);
+    var niceMin = -_niceCeil(-minV);
+    if (niceMax === 0 && niceMin === 0) { niceMax = 1; }
+    var span = niceMax - niceMin;
+    if (span <= 0) span = 1;
+    var zeroY = mt + (niceMax / span) * ih;
+    function yPos(val) { return zeroY - (val / span) * ih; }
+
+    // Bar geometry — leave a 25% slot gap so adjacent bars are visually
+    // separated; matches the user's request for "appropriate spaces".
+    var slot = iw / n;
+    var bw = slot * 0.7;
+    var barOffset = (slot - bw) / 2;
+
+    // Y-axis gridlines + labels at 5 equally-spaced ticks across the span.
+    var nTicks = 5;
+    var grid = '';
+    for (var t = 0; t <= nTicks; t++) {
+      var frac = t / nTicks;
+      var val = niceMax - span * frac;
+      var ly = mt + ih * frac;
+      grid += "<line x1='" + ml + "' y1='" + ly + "' x2='" + (ml + iw) + "' y2='" + ly
+            + "' stroke='" + (Math.abs(val) < 1e-6 ? '#94a3b8' : '#e2e8f0')
+            + "' stroke-width='" + (Math.abs(val) < 1e-6 ? '1.4' : '1') + "'/>"
+            + "<text x='" + (ml - 8) + "' y='" + (ly + 3) + "' text-anchor='end' "
+            + "font-size='10' fill='#64748b'>" + fmtMoney(val) + "</text>";
+    }
+
+    // Bars + hover targets.
+    var posColor = opts.posColor || '#0f766e';
+    var negColor = opts.negColor || '#b91c1c';
+    var bars = '';
+    var labels = '';
+    for (var k = 0; k < n; k++) {
+      var vk = values[k] || 0;
+      var x = ml + k * slot + barOffset;
+      var top, height;
+      if (vk >= 0) {
+        top = yPos(vk);
+        height = zeroY - top;
+      } else {
+        top = zeroY;
+        height = yPos(vk) - zeroY;
+      }
+      if (height < 0.5) height = vk === 0 ? 0 : 0.5;
+      bars += "<rect class='cf-bar' x='" + x.toFixed(2) + "' y='" + top.toFixed(2)
+           + "' width='" + bw.toFixed(2) + "' height='" + height.toFixed(2)
+           + "' fill='" + (vk >= 0 ? posColor : negColor)
+           + "' fill-opacity='0.86'"
+           + " data-year='" + k + "' data-value='" + vk + "'/>";
+      // X label per bar (no rotation, small font, all bars labelled).
+      var lx = ml + k * slot + slot / 2;
+      labels += "<text x='" + lx.toFixed(2) + "' y='" + (h - mb + 16)
+             + "' text-anchor='middle' font-size='9.5' fill='#475569'>Y" + k + "</text>";
+    }
+
+    var titleEl = opts.title
+      ? "<text x='" + (ml + iw / 2) + "' y='18' text-anchor='middle' "
+        + "font-size='12' font-weight='600' fill='#1e293b'>" + opts.title + "</text>"
+      : '';
+
+    return "<svg viewBox='0 0 " + w + " " + h + "' xmlns='http://www.w3.org/2000/svg' "
+         + "preserveAspectRatio='xMidYMid meet' style='width:100%; height:auto;'>"
+         + titleEl + grid + bars + labels
+         + "</svg>";
   }
 
   function drawCashflowBars(divId, cf, opts) {
     opts = opts || {};
-    var split = _splitSigned(cf);
-    var xLabels = cf.map(function (_, i) { return (i === 0) ? 'Y0' : 'Y' + i; });
-    var posSeries = [{name: opts.posLabel || 'Positive', color: opts.posColor || '#0f766e', kw: split[0]}];
-    var negSeries = [{name: opts.negLabel || 'Negative', color: opts.negColor || '#b91c1c', kw: split[1]}];
-    document.getElementById(divId).innerHTML = svgStackedBarChart(posSeries, negSeries, {
-      title: opts.title || '',
-      xLabels: xLabels,
-      width: opts.width || 900,
-      height: opts.height || 240,
+    var div = document.getElementById(divId);
+    if (!div) return;
+    // Wrap so a sibling tooltip can be positioned absolutely without
+    // recomputing chart geometry.
+    div.classList.add('chart-wrap');
+    var ttId = divId + '-tt';
+    div.innerHTML =
+      svgCashflowBars(cf, opts)
+      + "<div class='chart-tooltip' id='" + ttId + "'></div>";
+    // Attach hover.
+    var tt = document.getElementById(ttId);
+    var rects = div.querySelectorAll('rect.cf-bar');
+    rects.forEach(function (r) {
+      r.addEventListener('mousemove', function (ev) {
+        var year = r.getAttribute('data-year');
+        var val = Number(r.getAttribute('data-value'));
+        var bbox = div.getBoundingClientRect();
+        tt.innerHTML = "<div class='tt-date'>Year " + year + "</div>"
+                     + "<div class='tt-row'>"
+                     + "<span><span class='swatch' style='background:"
+                     + r.getAttribute('fill') + ";'></span>"
+                     + (opts.title || 'Value') + "</span>"
+                     + "<span class='tt-value'>" + fmtMoney(val) + "</span></div>";
+        tt.style.left = (ev.clientX - bbox.left) + 'px';
+        tt.style.top = (ev.clientY - bbox.top - 8) + 'px';
+        tt.classList.add('visible');
+      });
+      r.addEventListener('mouseleave', function () {
+        tt.classList.remove('visible');
+      });
     });
   }
 
@@ -2996,6 +3106,17 @@ _HTML_STYLE = """
     vertical-align: middle;
   }
   .chart-tooltip .tt-value { font-weight: 600; margin-left: 10px; }
+
+  /* Developer-overlay sensitivity table — make row-click affordance obvious. */
+  .dev-row { cursor: pointer; }
+  .dev-row:hover { background: #eff6ff; }
+  .dev-row:hover td { color: #1e3a8a; }
+  .dev-row:hover .drill-btn { background: var(--brand); }
+
+  /* Cashflow bar chart hover region: SVG <rect> elements get a subtle
+     stroke on hover so the user can see which bar is being read. */
+  .cf-bar { transition: fill-opacity 0.08s; }
+  .cf-bar:hover { fill-opacity: 1.0; stroke: #0f172a; stroke-width: 1; }
 </style>
 """
 

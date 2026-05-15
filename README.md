@@ -8,6 +8,20 @@ Market Fees, and an optional 100 %-renewable premium — and searches the
 `(solar kW, BESS kWh)` design space for the configuration that maximises NPV
 savings or renewable penetration subject to an IRR floor.
 
+**Two analytical lenses on every positive-NPV config:**
+
+1. **Stage 1 — Self-funded view.** Customer pays capex themselves and keeps
+   every dollar of grid-cost savings. Produces NPV, **Self-funded Project
+   IRR**, payback.
+2. **Stage 2 — Developer view.** A third-party developer funds capex, charges
+   a $/kWh PPA on renewable energy supplied to load, takes a development fee
+   + annual asset-management fee, replaces the battery on a sinking-fund
+   schedule, and raises non-recourse debt. Produces a PPA-price sensitivity
+   table bracketing the customer-savings cap and the equity-IRR floor, with
+   **Developer Project IRR** (post-fee, pre-debt) and **Equity IRR**
+   (post-debt-service) at each price point. Configurable via the
+   `developer:` block in the cost-stack YAML.
+
 The full design lives in [`SPEC.md`](SPEC.md). This README is the human entry
 point; AI agents should also read [`AGENTS.md`](AGENTS.md).
 
@@ -36,21 +50,35 @@ point; AI agents should also read [`AGENTS.md`](AGENTS.md).
 - **Rule-based + perfect-foresight LP** dispatch, compared on the same data
   with degeneracy guards on the LP (per-interval upper bound on grid import +
   tie-breaker in the objective).
+- **Auto-range** — the `size` CLI's `--auto-range` flag and the `batch` CLI's
+  default per-project auto-suggestion infer the sweep grid from the load
+  profile (solar max ≈ peak demand kW, BESS max ≈ peak × 2h, step 50). On a
+  typical small commercial site this cuts ~121 cells to ~12, ~10× speed-up.
 - **Outputs every run produces**:
   - Annual summary CSV (one row per sweep config) with `grid_import_mwh`,
     `renewable_supplied_mwh`, `solar_absorbed_mwh`, `solar_absorption_pct`,
-    `ircr_capacity_mw`, NPV, IRR, payback.
-  - Styled HTML report — **sortable table** (default IRR descending), pinned
-    no-renewables baseline row, **two click-to-open modals per config**:
-    - **View** — year-by-year cashflow table, average-day profile, load-duration
-      curve, stacked 30-min interval chart per month with hover tooltip.
+    `ircr_capacity_mw`, NPV, **Self-funded IRR**, payback, plus stage-2
+    columns `dev_ppa_min_per_kwh` / `dev_ppa_max_per_kwh` / `dev_feasible`.
+  - Styled HTML report — **sortable table** (default Self-funded IRR
+    descending), pinned no-renewables baseline row, **three click-to-open
+    modals per config**:
+    - **View** — year-by-year cashflow table, average-day profile,
+      load-duration curve, stacked 30-min interval chart per month with hover
+      tooltip. From inside this modal, **View PPA pricing sensitivity
+      (developer overlay)** opens stage 2.
     - **Cost** — year-1 cost-stack breakdown by component ($ and $/kWh) for
       scenario vs no-renewables baseline, plus an alternative-tariffs table
       flagging eligible/ineligible WP tariffs.
+    - **Developer overlay** (stage 2) — 12-column PPA-price sensitivity
+      table; click any row for a per-price-point cashflow detail modal with
+      bar charts + tables for annual PPA payments, Developer Project CF,
+      debt service, and equity CF, plus management-fee KPIs at the top.
   - PDF report (A4, left-aligned).
   - Per-config XLSX cashflow model — best-practice financial layout (years
-    flow left to right) with sheets: Summary · Cashflow model · Capex
-    breakdown · Cost breakdown · Tariff alternatives.
+    flow left to right). Stage-1 sheets always present (Summary · Cashflow
+    model · Capex breakdown · Cost breakdown · Tariff alternatives); when
+    stage-2 is feasible, four more sheets are appended: PPA_Sensitivity ·
+    Developer_CF_by_PPA · Debt_Schedule · Equity_CF_by_PPA.
   - `assumptions.json` + `assumptions.md` — every input that drove the run.
 - **Batch mode**: drop one project subfolder per load into `batch_inputs/`,
   hit `B` in the optimiser TUI (or `wem-sizer batch`), and every project
@@ -138,16 +166,21 @@ Edit those values once, all sizing runs pick them up.
 wem-sizer select-tariff --load inputs/load.csv
 wem-sizer cost-stack    --load inputs/load.csv --no-demand-tariffs
 wem-sizer size          --load inputs/load.csv \
-                        --solar-kw-range 0 500 50 \
-                        --bess-kwh-range 0 500 50 \
-                        --azimuth 0 \
+                        --auto-range \
                         --project-life-years 20 \
                         --output-dir outputs/my-run
+# Explicit sweep grid:
+wem-sizer size          --load inputs/load.csv \
+                        --solar-kw-range 0 500 50 \
+                        --bess-kwh-range 0 500 50 \
+                        --workers 3
 # Use a specific Helioscope CSV instead of the azimuth default:
 wem-sizer size          --load inputs/load.csv \
                         --solar-profile inputs/solar_profiles/my-array.csv
 wem-sizer anomaly-check --load inputs/load.csv
-wem-sizer batch         --name spring-portfolio
+# Batch over batch_inputs/ — auto-range is ON by default per project;
+# `--no-auto-range` reverts to the explicit --solar/--bess ranges.
+wem-sizer batch         --name spring-portfolio --workers 3
 ```
 
 ### Solar generation profile sources (in priority order)
