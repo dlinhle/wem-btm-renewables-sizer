@@ -70,18 +70,87 @@ def _to_30min(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _sanitise_nem12_400_rows(src: Path) -> Path:
+    """Drop malformed ``400`` quality-event rows from a NEM12 file.
+
+    Some metering exports emit ``400`` rows where the end interval is
+    earlier than the start interval (e.g. ``400,29,28,S18,93,``). ``nemreader``
+    rejects these with ``ValueError("End interval N is earlier than start
+    interval M in 400 row.")`` and aborts the whole file, even though the
+    300-row interval data itself is fine.
+
+    This helper streams the file, drops 400 rows whose start > end (and 400
+    rows that don't have at least 3 numeric fields), logs a warning with the
+    line number of every dropped row, and returns either the original path
+    (no sanitisation needed) or a sibling ``*.cleaned.<random>`` file path
+    to hand to nemreader.
+    """
+    import re
+    import tempfile
+
+    lines = src.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    bad_indices: list[int] = []
+    for i, line in enumerate(lines):
+        if not line.startswith("400,"):
+            continue
+        # Field 2 = start interval, field 3 = end interval.
+        parts = line.rstrip("\r\n").split(",")
+        if len(parts) < 4:
+            bad_indices.append(i)
+            continue
+        try:
+            start_iv = int(parts[1])
+            end_iv = int(parts[2])
+        except ValueError:
+            bad_indices.append(i)
+            continue
+        if end_iv < start_iv:
+            bad_indices.append(i)
+    if not bad_indices:
+        return src
+    for i in bad_indices:
+        log.warning(
+            "NEM12 %s line %d: dropping malformed 400 row (%s)",
+            src.name, i + 1, lines[i].rstrip(),
+        )
+    cleaned_lines = [ln for i, ln in enumerate(lines) if i not in set(bad_indices)]
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f"{src.stem}.cleaned.", suffix=src.suffix,
+    )
+    try:
+        with __import__("os").fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.writelines(cleaned_lines)
+    except Exception:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise
+    log.warning(
+        "NEM12 %s: dropped %d malformed 400 row(s); parsing cleaned copy",
+        src.name, len(bad_indices),
+    )
+    return Path(tmp_path)
+
+
 def parse_nem12(path: str | Path) -> dict[tuple[str, str], pd.DataFrame]:
     """Parse a NEM12 v2 file via ``nemreader``.
 
     Returns ``{(nmi, suffix): DataFrame}`` with a tz-naive period-starting
     ``Interval_Start`` index and a ``kWh`` column. AWST is assumed (no DST).
+
+    Malformed 400 (quality-event) rows in the input are dropped at the
+    line level before being handed to ``nemreader`` — see
+    :func:`_sanitise_nem12_400_rows`.
     """
     # Local import keeps the dependency optional at module-import time so the
     # rest of the package still works in tooling that strips nemreader out.
     from nemreader import read_nem_file
 
-    path = Path(path)
-    data = read_nem_file(str(path))
+    src_path = Path(path)
+    parse_path = _sanitise_nem12_400_rows(src_path)
+    try:
+        data = read_nem_file(str(parse_path))
+    finally:
+        if parse_path != src_path:
+            parse_path.unlink(missing_ok=True)
     result: dict[tuple[str, str], pd.DataFrame] = {}
 
     for nmi, channels in data.readings.items():
