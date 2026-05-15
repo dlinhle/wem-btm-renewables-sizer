@@ -1,0 +1,568 @@
+"""Stage-2 developer financial overlay (PPA pricing sensitivity).
+
+Layered on top of any stage-1 ``ConfigFullResult`` with positive self-funded
+NPV: the developer funds capex, charges a $/kWh PPA on renewable energy
+supplied to the customer's load, takes a development fee plus an annual
+asset-management fee, replaces the battery every ``battery_life_years`` from
+a sinking fund accrued out of project free cashflow (latest-years-first),
+raises debt at the configured loan-to-capex ratio and amortises constant
+P+I, and reports investor-project and equity returns.
+
+The orchestrator is :func:`compute_developer_analysis`. It returns a
+:class:`DeveloperAnalysis` with the PPA-price-min / PPA-price-max bracket
+and a list of :class:`PPAPricePoint` rows for the sensitivity table.
+
+Naming note: ``stage2_*`` already exists in :class:`OptimiserConfig` for an
+unrelated sizing-pipeline concept (LP refinement on top-N candidates from
+the sweep). This module deliberately uses ``developer`` / ``ppa`` /
+``DeveloperAnalysis`` naming to avoid collision.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+import numpy as np
+import numpy_financial as npf
+import pandas as pd
+
+from ..domain.types import DeveloperConfig, FinanceConfig
+from ..utils.intervals import cy_for, resolve_rate
+from . import finance as _fin
+
+
+# ---------------------------------------------------------------------------
+# Result dataclasses
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class PPAPricePoint:
+    ppa_price_per_kwh: float
+    # Returns
+    equity_irr_pct: Optional[float]
+    year1_equity_yield_pct: Optional[float]
+    avg_life_equity_yield_pct: Optional[float]
+    investor_project_irr_pct: Optional[float]
+    # Customer view
+    year1_customer_savings_aud: float
+    pct_reduction_total_elec_cost: float
+    year1_greenpower_aud: float
+    # Capital structure
+    debt_aud: float
+    equity_aud: float
+    lvr_pct: float
+    # Per-year detail for the second-level drill-down modal
+    investor_project_cashflows: list[float] = field(default_factory=list)
+    debt_service_cashflows: list[float] = field(default_factory=list)
+    equity_cashflows: list[float] = field(default_factory=list)
+    ppa_revenue_by_year: list[float] = field(default_factory=list)
+    amc_by_year: list[float] = field(default_factory=list)
+    sinking_fund_contribution_by_year: list[float] = field(default_factory=list)
+    sinking_fund_balance_by_year: list[float] = field(default_factory=list)
+    replacement_gross_capex_by_year: list[float] = field(default_factory=list)
+    replacement_shortfall_by_year: list[float] = field(default_factory=list)
+
+
+@dataclass
+class DebtSchedule:
+    """Constant P+I amortisation over ``tenor`` years; zero thereafter."""
+    principal: float
+    rate_pct: float
+    tenor_years: int
+    n_years: int
+    payment_by_year: list[float] = field(default_factory=list)        # length n_years
+    interest_by_year: list[float] = field(default_factory=list)
+    principal_repaid_by_year: list[float] = field(default_factory=list)
+    closing_balance_by_year: list[float] = field(default_factory=list)
+
+
+@dataclass
+class DeveloperAnalysis:
+    feasible: bool
+    ppa_min_per_kwh: Optional[float]
+    ppa_max_per_kwh: Optional[float]
+    price_points: list[PPAPricePoint] = field(default_factory=list)
+    debt_schedule: Optional[DebtSchedule] = None
+    replacement_years: list[int] = field(default_factory=list)
+    replacement_capex_by_replacement_year: dict[int, float] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _amortising_debt_schedule(
+    principal: float, rate_pct: float, tenor_years: int, n_years: int
+) -> DebtSchedule:
+    """Constant annual P+I; zero payments after the tenor expires."""
+    rate = rate_pct / 100.0
+    payments: list[float] = []
+    interests: list[float] = []
+    principals_repaid: list[float] = []
+    balances: list[float] = []
+    balance = float(principal)
+    if tenor_years <= 0 or rate < 0:
+        raise ValueError("tenor_years must be > 0 and rate_pct >= 0")
+    # numpy_financial.pmt returns a *negative* value for an outflow when
+    # pv > 0 — sign-flip so payment_by_year reads positive (cash leaving
+    # the project).
+    annual_pmt = float(-npf.pmt(rate, tenor_years, principal)) if principal > 0 else 0.0
+    for y in range(1, n_years + 1):
+        if y <= tenor_years and balance > 1e-6:
+            interest = balance * rate
+            principal_repaid = annual_pmt - interest
+            # Last payment in the tenor may overshoot due to rounding; clamp.
+            if principal_repaid > balance:
+                principal_repaid = balance
+                annual_pmt_y = principal_repaid + interest
+            else:
+                annual_pmt_y = annual_pmt
+            balance -= principal_repaid
+            payments.append(annual_pmt_y)
+            interests.append(interest)
+            principals_repaid.append(principal_repaid)
+            balances.append(max(0.0, balance))
+        else:
+            payments.append(0.0)
+            interests.append(0.0)
+            principals_repaid.append(0.0)
+            balances.append(0.0)
+    return DebtSchedule(
+        principal=float(principal),
+        rate_pct=rate_pct,
+        tenor_years=int(tenor_years),
+        n_years=int(n_years),
+        payment_by_year=payments,
+        interest_by_year=interests,
+        principal_repaid_by_year=principals_repaid,
+        closing_balance_by_year=balances,
+    )
+
+
+def _replacement_schedule(
+    bess_kwh: float,
+    project_start: pd.Timestamp,
+    dev: DeveloperConfig,
+    finance: FinanceConfig,
+) -> dict[int, float]:
+    """Return ``{replacement_year_1indexed: gross_capex_aud}`` for each replacement.
+
+    A replacement is triggered at the end of every ``battery_life_years``
+    while the project still has any remaining life — so for a 25y project
+    with 10y batteries that's years 10 and 20. The replacement-year capex
+    is looked up against the nominal $/kWh-storage time series at the CY
+    that contains the start of the replacement year.
+    """
+    out: dict[int, float] = {}
+    if bess_kwh < 1.0 or dev.battery_life_years <= 0:
+        return out
+    n_years = finance.project_life_years
+    life = int(dev.battery_life_years)
+    r = life
+    while r < n_years:
+        replacement_cy = cy_for(project_start + pd.DateOffset(years=r - 1))
+        unit_cost = resolve_rate(dev.bess_replacement_cost_per_kwh_cy, replacement_cy)
+        gross = bess_kwh * unit_cost
+        # Salvage credit on the disposed battery — default zero. Salvage is
+        # applied at the same $/kWh as the replacement (nominal).
+        salvage = bess_kwh * unit_cost * (dev.salvage_value_pct / 100.0)
+        out[r] = max(0.0, gross - salvage)
+        r += life
+    return out
+
+
+def _sinking_fund_schedule(
+    replacements: dict[int, float],
+    free_cashflow_pre_sf: list[float],
+) -> tuple[list[float], list[float], dict[int, float]]:
+    """Allocate sinking-fund contributions latest-years-first within each
+    replacement's accrual window.
+
+    Each replacement R has window [previous_replacement_year + 1 .. R - 1].
+    Walk backwards through the window; at each year take ``min(remaining,
+    max(0, free_CF[y] - already_committed[y]))``. Any unfunded balance at
+    year 1 of the window becomes a shortfall paid out of investor CF in
+    year R.
+
+    Args:
+      replacements: {replacement_year_1indexed: gross_capex_aud}.
+      free_cashflow_pre_sf: list of length n_years; entry [y] is the
+        investor project cashflow for operating year y+1 BEFORE any
+        sinking-fund deductions or replacement out-of-pockets.
+
+    Returns:
+      (contribution_by_year, balance_by_year, shortfall_by_replacement_year)
+      where contribution_by_year and balance_by_year are length n_years,
+      indexed 0..n_years-1 for operating years 1..n_years.
+    """
+    n = len(free_cashflow_pre_sf)
+    contribution = [0.0] * n
+    balance = [0.0] * n
+    shortfall: dict[int, float] = {}
+    if not replacements:
+        return contribution, balance, shortfall
+
+    sorted_years = sorted(replacements)
+    prev_R = 0
+    for R in sorted_years:
+        amount = replacements[R]
+        remaining = float(amount)
+        # Window: years (prev_R+1) .. (R-1). Convert to 0-indexed for the
+        # arrays: indices (prev_R) .. (R-2).
+        if R - 1 < 1:
+            shortfall[R] = remaining
+            prev_R = R
+            continue
+        for y_one_indexed in range(R - 1, prev_R, -1):
+            idx = y_one_indexed - 1
+            available = max(0.0, free_cashflow_pre_sf[idx] - contribution[idx])
+            take = min(remaining, available)
+            if take > 0:
+                contribution[idx] += take
+                remaining -= take
+            if remaining <= 1e-9:
+                break
+        if remaining > 1e-9:
+            shortfall[R] = remaining
+        prev_R = R
+
+    # Compute the per-year balance: sum contributions until a withdrawal year.
+    running = 0.0
+    repl_years = set(replacements)
+    for idx in range(n):
+        running += contribution[idx]
+        if (idx + 1) in repl_years:
+            # The fund pays the funded portion at the start/end of the
+            # replacement year; for display purposes we show the balance
+            # immediately AFTER the withdrawal (drops back to 0 unless the
+            # shortfall is somehow surplus, which it can't be by construction).
+            funded = replacements[idx + 1] - shortfall.get(idx + 1, 0.0)
+            running = max(0.0, running - funded)
+        balance[idx] = running
+    return contribution, balance, shortfall
+
+
+# ---------------------------------------------------------------------------
+# PPA price-point construction
+# ---------------------------------------------------------------------------
+
+
+def _ppa_revenue_by_year(
+    ppa_price: float,
+    renewable_kwh_by_year: list[float],
+    ppa_escalation_pct: float,
+) -> list[float]:
+    """ppa_revenue[y] = ppa_price * (1 + esc) ^ y * renewable_kwh_by_year[y].
+
+    Year-1 is at index 0 — escalation factor is (1+esc)^0 = 1.0 in year 1,
+    matching the codebase's ``_opex_year`` convention.
+    """
+    esc = ppa_escalation_pct / 100.0
+    return [
+        ppa_price * (1.0 + esc) ** y * renewable_kwh_by_year[y]
+        for y in range(len(renewable_kwh_by_year))
+    ]
+
+
+def _amc_by_year(
+    capex_aud: float, amc_pct: float, opex_escalation_pct: float, n_years: int
+) -> list[float]:
+    """Annual asset-management fee, base = original year-0 capex, CPI-escalated."""
+    esc = opex_escalation_pct / 100.0
+    base = capex_aud * amc_pct / 100.0
+    return [base * (1.0 + esc) ** y for y in range(n_years)]
+
+
+def _build_price_point(
+    ppa_price: float,
+    *,
+    cfg,
+    dev: DeveloperConfig,
+    finance: FinanceConfig,
+    project_start: pd.Timestamp,
+    debt_sched: DebtSchedule,
+    replacements: dict[int, float],
+    renewable_kwh_by_year: list[float],
+) -> PPAPricePoint:
+    capex = float(cfg.capex_aud)
+    n_years = finance.project_life_years
+    dev_fee = capex * dev.dev_fee_pct_of_capex / 100.0
+    debt = capex * dev.ltc_pct / 100.0
+    equity_contribution = (capex - debt) + dev_fee
+
+    ppa_rev = _ppa_revenue_by_year(ppa_price, renewable_kwh_by_year, dev.ppa_escalation_pct)
+    amc = _amc_by_year(capex, dev.amc_pct_of_capex_per_year, finance.opex_escalation_pct, n_years)
+
+    # Free cashflow pre sinking fund (year-by-year, length n_years):
+    #   FCF_pre_SF = PPA revenue − stage-1 OPEX − AMC
+    fcf_pre_sf = [
+        ppa_rev[y] - cfg.opex_by_year[y] - amc[y]
+        for y in range(n_years)
+    ]
+    sf_contrib, sf_balance, shortfall = _sinking_fund_schedule(replacements, fcf_pre_sf)
+
+    # Investor project cashflow (post-fees, post-sinking-fund):
+    inv_cf: list[float] = [-(capex + dev_fee)]
+    for y in range(n_years):
+        cf = fcf_pre_sf[y] - sf_contrib[y]
+        if (y + 1) in replacements:
+            cf -= shortfall.get(y + 1, 0.0)
+        inv_cf.append(cf)
+
+    # Equity cashflow: investor_cf minus debt service (only in years 1..tenor):
+    eq_cf: list[float] = [-equity_contribution]
+    for y in range(n_years):
+        eq_cf.append(inv_cf[y + 1] - debt_sched.payment_by_year[y])
+
+    # IRRs / yields:
+    inv_irr = _fin.irr(inv_cf)
+    eq_irr = _fin.irr(eq_cf)
+    eq_irr_pct = (eq_irr * 100.0) if eq_irr is not None else None
+    inv_irr_pct = (inv_irr * 100.0) if inv_irr is not None else None
+    y1_eq_yield = (
+        100.0 * eq_cf[1] / equity_contribution
+        if equity_contribution > 1e-9 else None
+    )
+    avg_eq_yield = (
+        100.0 * float(np.mean(eq_cf[1:])) / equity_contribution
+        if equity_contribution > 1e-9 else None
+    )
+
+    # Customer-view metrics (year 1 only):
+    baseline_y1 = float(cfg.year1.baseline_cost_year1)
+    with_y1 = float(cfg.year1.with_system_cost_year1)
+    ppa_y1 = ppa_rev[0]
+    customer_savings_y1 = baseline_y1 - with_y1 - ppa_y1
+    pct_reduction = (
+        1.0 - (ppa_y1 + with_y1) / baseline_y1 if baseline_y1 > 1e-9 else 0.0
+    )
+    gp_y1 = float(getattr(cfg.year1, "renewable_product_cost_year1", 0.0) or 0.0)
+
+    return PPAPricePoint(
+        ppa_price_per_kwh=ppa_price,
+        equity_irr_pct=eq_irr_pct,
+        year1_equity_yield_pct=y1_eq_yield,
+        avg_life_equity_yield_pct=avg_eq_yield,
+        investor_project_irr_pct=inv_irr_pct,
+        year1_customer_savings_aud=customer_savings_y1,
+        pct_reduction_total_elec_cost=pct_reduction,
+        year1_greenpower_aud=gp_y1,
+        debt_aud=debt,
+        equity_aud=equity_contribution,
+        lvr_pct=(100.0 * debt / (debt + equity_contribution)) if (debt + equity_contribution) > 1e-9 else 0.0,
+        investor_project_cashflows=inv_cf,
+        debt_service_cashflows=[0.0] + list(debt_sched.payment_by_year),
+        equity_cashflows=eq_cf,
+        ppa_revenue_by_year=ppa_rev,
+        amc_by_year=amc,
+        sinking_fund_contribution_by_year=sf_contrib,
+        sinking_fund_balance_by_year=sf_balance,
+        replacement_gross_capex_by_year=[
+            replacements.get(y + 1, 0.0) for y in range(n_years)
+        ],
+        replacement_shortfall_by_year=[
+            shortfall.get(y + 1, 0.0) for y in range(n_years)
+        ],
+    )
+
+
+# ---------------------------------------------------------------------------
+# PPA price bracket — ppa_max (closed form) and ppa_min (bisection on IRR)
+# ---------------------------------------------------------------------------
+
+
+def _ppa_max_for_customer_savings(
+    year1_savings_aud: float, year1_renewable_kwh: float
+) -> Optional[float]:
+    """Largest PPA $/kWh where customer year-1 net savings ≥ 0.
+
+    customer_net_y1 = baseline_y1 − with_system_y1 − PPA_y1 ≥ 0
+                    = year1_savings_aud − ppa_price × renewable_y1 ≥ 0
+    """
+    if year1_renewable_kwh <= 1e-6 or year1_savings_aud <= 0:
+        return None
+    return year1_savings_aud / year1_renewable_kwh
+
+
+def _equity_irr_at(
+    ppa_price: float,
+    *,
+    cfg,
+    dev: DeveloperConfig,
+    finance: FinanceConfig,
+    project_start: pd.Timestamp,
+    debt_sched: DebtSchedule,
+    replacements: dict[int, float],
+    renewable_kwh_by_year: list[float],
+) -> Optional[float]:
+    pp = _build_price_point(
+        ppa_price,
+        cfg=cfg,
+        dev=dev,
+        finance=finance,
+        project_start=project_start,
+        debt_sched=debt_sched,
+        replacements=replacements,
+        renewable_kwh_by_year=renewable_kwh_by_year,
+    )
+    return pp.equity_irr_pct
+
+
+def _ppa_min_for_irr_target(
+    target_pct: float,
+    *,
+    cfg,
+    dev: DeveloperConfig,
+    finance: FinanceConfig,
+    project_start: pd.Timestamp,
+    debt_sched: DebtSchedule,
+    replacements: dict[int, float],
+    renewable_kwh_by_year: list[float],
+    lo: float = 0.0001,
+    hi: float = 5.0,
+    iters: int = 64,
+    tol_pct: float = 0.01,
+) -> Optional[float]:
+    """Bisect the PPA price that yields equity IRR == ``target_pct``.
+
+    Returns None if the target is not reachable on [lo, hi]. Equity IRR is
+    monotonically increasing in PPA price (more revenue → higher returns),
+    so a standard bisection converges.
+    """
+    irr_lo = _equity_irr_at(
+        lo, cfg=cfg, dev=dev, finance=finance, project_start=project_start,
+        debt_sched=debt_sched, replacements=replacements,
+        renewable_kwh_by_year=renewable_kwh_by_year,
+    )
+    irr_hi = _equity_irr_at(
+        hi, cfg=cfg, dev=dev, finance=finance, project_start=project_start,
+        debt_sched=debt_sched, replacements=replacements,
+        renewable_kwh_by_year=renewable_kwh_by_year,
+    )
+    # Below threshold even at hi: target unreachable inside the bracket.
+    if irr_hi is None or irr_hi < target_pct - tol_pct:
+        return None
+    # Already above target at lo: feasible at zero PPA → return lo.
+    if irr_lo is not None and irr_lo >= target_pct - tol_pct:
+        return lo
+    a, b = lo, hi
+    for _ in range(iters):
+        m = 0.5 * (a + b)
+        irr_m = _equity_irr_at(
+            m, cfg=cfg, dev=dev, finance=finance, project_start=project_start,
+            debt_sched=debt_sched, replacements=replacements,
+            renewable_kwh_by_year=renewable_kwh_by_year,
+        )
+        if irr_m is None or irr_m < target_pct:
+            a = m
+        else:
+            b = m
+        if (b - a) < 1e-6:
+            break
+    return b
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator
+# ---------------------------------------------------------------------------
+
+
+def compute_developer_analysis(
+    cfg,
+    project_start: pd.Timestamp,
+    dev: DeveloperConfig,
+    finance: FinanceConfig,
+) -> DeveloperAnalysis:
+    """Build the PPA-price sensitivity for a single positive-NPV config.
+
+    Pre-condition: ``cfg.npv_aud > 0`` (caller's responsibility). Returns a
+    ``DeveloperAnalysis`` with ``feasible=False`` and empty ``price_points``
+    if the equity-IRR-floor PPA exceeds the customer-savings ceiling PPA.
+    """
+    notes: list[str] = []
+    n_years = finance.project_life_years
+    # Renewable kWh per operating year (length n_years).
+    renewable_kwh_by_year = [
+        float(getattr(k, "renewable_supplied_kwh", 0.0) or 0.0)
+        for k in (cfg.annual_kpi_by_year or [])
+    ]
+    while len(renewable_kwh_by_year) < n_years:
+        # Defensive pad — sweep pads annual_kpi_by_year on early break; if not
+        # padded, repeat the last value or zero.
+        renewable_kwh_by_year.append(
+            renewable_kwh_by_year[-1] if renewable_kwh_by_year else 0.0
+        )
+
+    bess_kwh = float(cfg.year1.bess.energy_kwh)
+    replacements = _replacement_schedule(bess_kwh, project_start, dev, finance)
+    capex = float(cfg.capex_aud)
+    debt = capex * dev.ltc_pct / 100.0
+    debt_sched = _amortising_debt_schedule(debt, dev.debt_rate_pct, dev.debt_tenor_years, n_years)
+
+    year1_savings = float(cfg.year1.savings_year1)
+    year1_renewable = renewable_kwh_by_year[0] if renewable_kwh_by_year else 0.0
+    ppa_max = _ppa_max_for_customer_savings(year1_savings, year1_renewable)
+    if ppa_max is None:
+        notes.append("No positive year-1 customer savings — no PPA price yields a non-negative customer position.")
+        return DeveloperAnalysis(
+            feasible=False, ppa_min_per_kwh=None, ppa_max_per_kwh=None,
+            debt_schedule=debt_sched, replacement_years=sorted(replacements),
+            replacement_capex_by_replacement_year=replacements, notes=notes,
+        )
+
+    # ppa_min: bisect against equity IRR target on [0, ppa_max_search_ceiling]
+    # where ceiling is some headroom above ppa_max in case bisection wants to
+    # confirm infeasibility cleanly.
+    ppa_min = _ppa_min_for_irr_target(
+        dev.min_equity_irr_pct,
+        cfg=cfg, dev=dev, finance=finance, project_start=project_start,
+        debt_sched=debt_sched, replacements=replacements,
+        renewable_kwh_by_year=renewable_kwh_by_year,
+        lo=0.0001, hi=max(ppa_max * 2.0, 1.0),
+    )
+
+    if ppa_min is None:
+        notes.append(
+            f"No PPA price up to ${max(ppa_max * 2.0, 1.0):.2f}/kWh achieves the equity IRR floor "
+            f"({dev.min_equity_irr_pct:.1f}%). Sensitivity is empty."
+        )
+        return DeveloperAnalysis(
+            feasible=False, ppa_min_per_kwh=None, ppa_max_per_kwh=float(ppa_max),
+            debt_schedule=debt_sched, replacement_years=sorted(replacements),
+            replacement_capex_by_replacement_year=replacements, notes=notes,
+        )
+    if ppa_min > ppa_max + 1e-6:
+        notes.append(
+            f"Equity-IRR-floor PPA (${ppa_min:.4f}/kWh) exceeds customer-savings-cap PPA "
+            f"(${ppa_max:.4f}/kWh). No price satisfies both constraints."
+        )
+        return DeveloperAnalysis(
+            feasible=False, ppa_min_per_kwh=float(ppa_min), ppa_max_per_kwh=float(ppa_max),
+            debt_schedule=debt_sched, replacement_years=sorted(replacements),
+            replacement_capex_by_replacement_year=replacements, notes=notes,
+        )
+
+    n_points = max(2, int(dev.ppa_sensitivity_points))
+    prices = np.linspace(ppa_min, ppa_max, n_points)
+    price_points = [
+        _build_price_point(
+            float(p),
+            cfg=cfg, dev=dev, finance=finance, project_start=project_start,
+            debt_sched=debt_sched, replacements=replacements,
+            renewable_kwh_by_year=renewable_kwh_by_year,
+        )
+        for p in prices
+    ]
+    return DeveloperAnalysis(
+        feasible=True,
+        ppa_min_per_kwh=float(ppa_min),
+        ppa_max_per_kwh=float(ppa_max),
+        price_points=price_points,
+        debt_schedule=debt_sched,
+        replacement_years=sorted(replacements),
+        replacement_capex_by_replacement_year=replacements,
+        notes=notes,
+    )

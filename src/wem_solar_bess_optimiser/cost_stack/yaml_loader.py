@@ -11,6 +11,7 @@ from ..domain.types import (
     CostStackInputs,
     CapYearRateSeries,
     CYRateSeries,
+    DeveloperConfig,
     EnergyPricing,
     ESSConfig,
     ExportPricingConfig,
@@ -139,6 +140,23 @@ def load_cost_stack(
         dlf_fy=_fy(raw["losses"]["dlf_fy"]),
         tlf_fy=_fy(raw["losses"]["tlf_fy"]),
     )
+    dev: DeveloperConfig | None = None
+    if raw.get("developer"):
+        dv = raw["developer"]
+        dev = DeveloperConfig(
+            enabled=bool(dv.get("enabled", True)),
+            dev_fee_pct_of_capex=float(dv.get("dev_fee_pct_of_capex", 5.0)),
+            amc_pct_of_capex_per_year=float(dv.get("amc_pct_of_capex_per_year", 2.0)),
+            battery_life_years=int(dv.get("battery_life_years", 10)),
+            salvage_value_pct=float(dv.get("salvage_value_pct", 0.0)),
+            ltc_pct=float(dv.get("ltc_pct", 50.0)),
+            debt_rate_pct=float(dv.get("debt_rate_pct", 8.0)),
+            debt_tenor_years=int(dv.get("debt_tenor_years", 10)),
+            min_equity_irr_pct=float(dv.get("min_equity_irr_pct", 11.0)),
+            ppa_escalation_pct=float(dv.get("ppa_escalation_pct", 2.5)),
+            ppa_sensitivity_points=int(dv.get("ppa_sensitivity_points", 11)),
+            bess_replacement_cost_per_kwh_cy=_cy(dv["bess_replacement_cost_per_kwh_cy"]),
+        )
     inputs = CostStackInputs(
         energy_pricing=energy,
         export_pricing=export_pricing,
@@ -149,6 +167,7 @@ def load_cost_stack(
         market_fees=market_fees,
         renewable_product=rp,
         losses=losses,
+        developer=dev,
         system_assumptions=raw.get("system_assumptions"),
     )
     # Validate project window coverage:

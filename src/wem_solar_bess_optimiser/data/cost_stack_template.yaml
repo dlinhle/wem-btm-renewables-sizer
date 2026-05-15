@@ -229,3 +229,51 @@ system_assumptions:
     soc_min_pct: 10                          # bottom of usable window
     soc_max_pct: 90                          # top of usable window — 80% usable
     degradation_pct_per_year: 2.0
+
+
+# ---------------------------------------------------------------------------
+# DEVELOPER OVERLAY (stage 2 — post-sizing PPA pricing & equity returns)
+# ---------------------------------------------------------------------------
+# Applied on top of any stage-1 config with positive self-funded NPV. The
+# developer funds capex, charges a $/kWh PPA on renewable energy supplied to
+# load, takes a dev fee + AMC, replaces the battery from a sinking fund, and
+# raises 50% debt at constant P+I. See `optimiser/developer.py`.
+# ---------------------------------------------------------------------------
+developer:
+  enabled: true
+  dev_fee_pct_of_capex: 5.0                  # paid year 0, equity-funded
+  amc_pct_of_capex_per_year: 2.0             # CPI-escalated; base = year-0 capex
+  battery_life_years: 10                     # replace every N years while project runs
+  salvage_value_pct: 0.0                     # of replacement-year $/kWh
+  ltc_pct: 50.0                              # debt / capex
+  debt_rate_pct: 8.0                         # all-in annual P+I rate
+  debt_tenor_years: 10                       # constant P+I; zero thereafter
+  min_equity_irr_pct: 11.0                   # floor for ppa_min search
+  ppa_escalation_pct: 2.5                    # nominal $/kWh growth p.a. (CPI)
+  ppa_sensitivity_points: 11                 # inclusive of min and max
+  # Nominal forward $/kWh-storage for battery replacement capex. The sizer
+  # looks up the rate at the CY containing the start of each replacement year.
+  # Beyond 2042 the escalation_rate_pct extrapolates — set to ~-0.5%/yr to
+  # mirror the late-table flattening.
+  bess_replacement_cost_per_kwh_cy:
+    unit: "$/kWh"
+    escalation_rate_pct: -0.5
+    by_cy:
+      2025: 893.33
+      2026: 844.14
+      2027: 809.24
+      2028: 779.09
+      2029: 757.93
+      2030: 713.50
+      2031: 690.23
+      2032: 675.95
+      2033: 659.55
+      2034: 644.22
+      2035: 630.46
+      2036: 617.77
+      2037: 605.08
+      2038: 593.44
+      2039: 581.80
+      2040: 578.10
+      2041: 574.93
+      2042: 572.28

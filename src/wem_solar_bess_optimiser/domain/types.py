@@ -178,6 +178,30 @@ class LossesConfig(BaseModel):
     tlf_fy: FYRateSeries
 
 
+class DeveloperConfig(BaseModel):
+    """Third-party renewables-developer financial overlay (post-sizing).
+
+    Layered on top of any sized config with positive stage-1 NPV: the
+    developer funds capex, charges a $/kWh PPA on renewable energy supplied
+    to load, takes a development fee and an annual asset-management fee,
+    funds battery replacements from a sinking fund (latest-years-first out
+    of project free cashflow), raises non-recourse debt at constant P+I,
+    and reports investor-project and equity returns.
+    """
+    enabled: bool = True
+    dev_fee_pct_of_capex: float = 5.0            # year 0, equity-funded
+    amc_pct_of_capex_per_year: float = 2.0       # CPI-escalated each year
+    battery_life_years: int = 10
+    salvage_value_pct: float = 0.0               # of replacement-year $/kWh
+    ltc_pct: float = 50.0                        # debt / capex (not /(capex+dev_fee))
+    debt_rate_pct: float = 8.0                   # all-in annual P+I rate
+    debt_tenor_years: int = 10                   # constant P+I; zero thereafter
+    min_equity_irr_pct: float = 11.0             # floor for ppa_min bisection
+    ppa_escalation_pct: float = 2.5              # nominal $/kWh growth p.a.
+    ppa_sensitivity_points: int = 11             # inclusive of min and max
+    bess_replacement_cost_per_kwh_cy: CYRateSeries
+
+
 class CostStackInputs(BaseModel):
     energy_pricing: EnergyPricing
     export_pricing: ExportPricingConfig
@@ -186,8 +210,9 @@ class CostStackInputs(BaseModel):
     ircr: IRCRConfig
     ess: ESSConfig
     market_fees: MarketFeesConfig
-    renewable_product: Optional[RenewableProductConfig] = None
     losses: LossesConfig
+    renewable_product: Optional[RenewableProductConfig] = None
+    developer: Optional[DeveloperConfig] = None
     # Free-form "standard assumptions" surfaced by the report. Optional —
     # the cost-stack maths doesn't need this; it's purely for disclosure
     # (solar degradation, BESS SoC bounds, RTE, etc.).

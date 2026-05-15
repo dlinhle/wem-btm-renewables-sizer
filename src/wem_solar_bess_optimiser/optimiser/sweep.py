@@ -17,6 +17,7 @@ from ..domain.types import (
     SiteStandingData,
     SolarConfig,
 )
+from .developer import DeveloperAnalysis, compute_developer_analysis
 from .replay import ProjectLifeResult, project_life_replay
 from .year1 import Year1Result, evaluate_year1
 
@@ -34,6 +35,9 @@ class ConfigFullResult:
     annual_kpi_by_year: list = field(default_factory=list)
     capex_breakdown: dict = field(default_factory=dict)
     cashflows: list[float] = field(default_factory=list)
+    # Developer-financial overlay (stage 2). Computed only for configs with
+    # positive self-funded NPV and when a DeveloperConfig is supplied.
+    developer: Optional["DeveloperAnalysis"] = None
 
 
 @dataclass
@@ -234,6 +238,12 @@ def run_sweep(
         if c.year1.renewable_penetration_year1 > best_rp:
             pareto.append(c)
             best_rp = c.year1.renewable_penetration_year1
+    # Stage-2 developer overlay: only for configs with positive self-funded NPV.
+    dev_cfg = cost_inputs.developer
+    if dev_cfg is not None and dev_cfg.enabled:
+        for c in configs:
+            if c.npv_aud > 0.0:
+                c.developer = compute_developer_analysis(c, project_start, dev_cfg, finance)
     return SweepResult(
         configs=configs,
         grid_solar_kw=solar_grid,
