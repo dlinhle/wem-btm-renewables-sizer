@@ -104,6 +104,7 @@ def _cmd_size(args: argparse.Namespace) -> int:
     try:
         load = load_profile(args.load, nmi=args.nmi)
         out_dir = Path(args.output_dir) if args.output_dir else None
+        progress_cb = lambda stage, msg: print(f"[{stage}] {msg}", file=sys.stderr, flush=True)
         summary = run_sizing_sweep(
             load,
             solar_kw_range=tuple(args.solar_kw_range),
@@ -123,6 +124,7 @@ def _cmd_size(args: argparse.Namespace) -> int:
             solar_profile_base_kwp=args.solar_profile_base_kwp,
             coupling=args.coupling,
             workers=args.workers,
+            progress=progress_cb,
         )
         _emit(summary)
         return 0

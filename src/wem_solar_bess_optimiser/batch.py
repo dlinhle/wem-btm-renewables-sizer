@@ -171,6 +171,7 @@ def run_batch(
                 include_rt5_rt6=include_rt5_rt6,
                 load_path=load_path,
                 workers=workers,
+                progress=progress,
             )
             sorted_configs = sorted(sw.configs, key=lambda c: -c.npv_aud)
             top3 = [_config_summary(c) for c in sorted_configs[:3]]

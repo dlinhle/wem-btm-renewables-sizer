@@ -299,6 +299,7 @@ def run_sizing_sweep(
     solar_profile_base_kwp: float = 100.0,
     coupling: Literal["AC", "DC"] = "AC",
     workers: int = 1,
+    progress=None,
 ) -> SweepSummary:
     """Run a sweep over ``(solar_kw, bess_kwh)`` and return JSON-friendly results.
 
@@ -377,6 +378,7 @@ def run_sizing_sweep(
         project_start=project_start, tariff=tariff,
         coupling=coupling,
         workers=workers,
+        progress=progress,
     )
     sweep.tariff_selection = sel
     configs = [_cfg_to_summary(c) for c in sweep.configs]

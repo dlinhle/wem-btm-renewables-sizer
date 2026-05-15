@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import os
-from concurrent.futures import ProcessPoolExecutor
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 import pandas as pd
@@ -172,7 +173,14 @@ def run_sweep(
     tariff: str,
     coupling: str = "AC",
     workers: int = 1,
+    progress: Optional[Callable[[str, str], None]] = None,
 ) -> SweepResult:
+    """Run the (solar × BESS) sweep.
+
+    ``progress`` is an optional callable invoked as ``progress(stage, msg)``.
+    Wire this from the batch CLI / single-NMI CLI to get per-cell completion
+    logging on long sweeps (e.g. ``[sweep] 24/121 cells done (20%)``).
+    """
     solar_grid = _arange_inclusive(*opt.solar_kw_range).tolist()
     bess_grid = _arange_inclusive(*opt.bess_kwh_range).tolist()
     cells: list[tuple[float, float]] = [
@@ -181,18 +189,41 @@ def run_sweep(
     n_workers = max(1, int(workers))
     if n_workers > len(cells):
         n_workers = max(1, len(cells))
+    total = len(cells)
+    log_every = max(1, total // 20)  # ~5% granularity, at most 20 progress lines
+    t0 = time.monotonic()
+
+    def _emit(done: int) -> None:
+        if not progress or total == 0:
+            return
+        if done == total or done % log_every == 0 or done == 1:
+            elapsed = time.monotonic() - t0
+            rate = done / elapsed if elapsed > 0 else 0.0
+            eta = (total - done) / rate if rate > 0 else 0.0
+            progress(
+                "sweep",
+                f"{done}/{total} cells ({100.0 * done / total:.0f}%) — "
+                f"{elapsed:.0f}s elapsed, ~{eta:.0f}s remaining",
+            )
+
+    if progress:
+        progress("sweep", f"starting: {total} cells, {n_workers} worker(s), tariff={tariff}")
     if n_workers <= 1:
-        configs: list[ConfigFullResult] = [
-            _evaluate_cell(
+        configs: list[ConfigFullResult] = []
+        for s_kw, b_kwh in cells:
+            configs.append(_evaluate_cell(
                 s_kw, b_kwh,
                 load=year1_load, solar_profile=year1_solar_profile,
                 site=site, cost_inputs=cost_inputs, finance=finance,
                 opt=opt, project_start=project_start, tariff=tariff,
                 coupling=coupling,
-            )
-            for s_kw, b_kwh in cells
-        ]
+            ))
+            _emit(len(configs))
     else:
+        # Parallel branch: use as_completed so progress reflects real-time
+        # completions rather than in-order map yielding. Preserve original
+        # cell ordering when assembling the final list (other code keys grid
+        # positions off list index).
         with ProcessPoolExecutor(
             max_workers=n_workers,
             initializer=_init_worker,
@@ -201,7 +232,21 @@ def run_sweep(
                 opt, project_start, tariff, coupling,
             ),
         ) as ex:
-            configs = list(ex.map(_evaluate_cell_worker, cells))
+            futures = {ex.submit(_evaluate_cell_worker, cell): idx
+                       for idx, cell in enumerate(cells)}
+            configs_by_idx: dict[int, ConfigFullResult] = {}
+            done_count = 0
+            for fut in as_completed(futures):
+                idx = futures[fut]
+                configs_by_idx[idx] = fut.result()
+                done_count += 1
+                _emit(done_count)
+            configs = [configs_by_idx[i] for i in range(total)]
+    if progress:
+        progress(
+            "sweep",
+            f"complete: {total} cells in {time.monotonic() - t0:.1f}s — running stage-2 + metrics",
+        )
     # Metric grids
     n_s, n_b = len(solar_grid), len(bess_grid)
     def _grid(extractor) -> np.ndarray:
@@ -241,9 +286,14 @@ def run_sweep(
     # Stage-2 developer overlay: only for configs with positive self-funded NPV.
     dev_cfg = cost_inputs.developer
     if dev_cfg is not None and dev_cfg.enabled:
-        for c in configs:
-            if c.npv_aud > 0.0:
-                c.developer = compute_developer_analysis(c, project_start, dev_cfg, finance)
+        eligible = [c for c in configs if c.npv_aud > 0.0]
+        if progress:
+            progress("stage2", f"computing developer overlay on {len(eligible)} positive-NPV configs")
+        t_s2 = time.monotonic()
+        for c in eligible:
+            c.developer = compute_developer_analysis(c, project_start, dev_cfg, finance)
+        if progress:
+            progress("stage2", f"complete in {time.monotonic() - t_s2:.1f}s")
     return SweepResult(
         configs=configs,
         grid_solar_kw=solar_grid,
