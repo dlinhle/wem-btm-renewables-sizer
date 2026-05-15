@@ -1459,6 +1459,23 @@ def _build_drilldown_data(sweep_result, xlsx_paths: dict[str, str]) -> dict[str,
         # Export to grid (drawn below the axis on the stacked chart).
         ge_monthly = _monthly_blocks(cfg.year1.grid_export_kwh)
         monthly_export_kw_by_month = {k: v["kw"] for k, v in ge_monthly.items()}
+        # BESS interval series — per-month for the dispatch drill-down.
+        # Charge/discharge in kW (kWh × 2); SoC in kWh (state at end of interval).
+        bess_charge_monthly = _monthly_blocks(cfg.year1.bess_charge_kwh)
+        bess_discharge_monthly = _monthly_blocks(cfg.year1.bess_discharge_kwh)
+        monthly_bess_charge_kw_by_month = {
+            k: v["kw"] for k, v in bess_charge_monthly.items()
+        }
+        monthly_bess_discharge_kw_by_month = {
+            k: v["kw"] for k, v in bess_discharge_monthly.items()
+        }
+        # SoC is a state (kWh), not a flow — use raw 30-min values not kW.
+        bess_soc_kwh_by_month: dict[str, list[float]] = {}
+        if not cfg.year1.bess_soc_kwh.empty:
+            for k, sub in cfg.year1.bess_soc_kwh.groupby(
+                cfg.year1.bess_soc_kwh.index.strftime("%Y-%m")
+            ):
+                bess_soc_kwh_by_month[k] = [float(v) for v in sub.values]
         annual = []
         for k in cfg.annual_kpi_by_year:
             annual.append({
@@ -1501,6 +1518,9 @@ def _build_drilldown_data(sweep_result, xlsx_paths: dict[str, str]) -> dict[str,
             "ldc_with_renewables_pct": ldc_pct_w,
             "monthly_grid_kw_by_month": monthly_grid_kw_by_month,
             "monthly_export_kw_by_month": monthly_export_kw_by_month,
+            "monthly_bess_charge_kw_by_month": monthly_bess_charge_kw_by_month,
+            "monthly_bess_discharge_kw_by_month": monthly_bess_discharge_kw_by_month,
+            "monthly_bess_soc_kwh_by_month": bess_soc_kwh_by_month,
             "baseline_breakdown_aud": dict(cfg.year1.baseline_breakdown or {}),
             "with_system_breakdown_aud": dict(cfg.year1.with_system_breakdown or {}),
             "ircr_breakdown": _serialise_ircr_breakdown(cfg.year1.ircr_breakdown),
@@ -1628,6 +1648,8 @@ _MODAL_HTML_TEMPLATE = """
       <p class='note' id='monthly-blurb'>
         Every 30-min interval in the selected month, plotted as a column chart.
         Pick a different month from the dropdown — the peak-demand month is loaded by default.
+        <br>
+        <b>Renewable exported</b> (orange, below axis) is grid_export = max(0, solar + BESS discharge − load − BESS charge). With the default rule-based dispatch the BESS never discharges past the load deficit, so this series is effectively solar-only-to-grid; the formula does permit BESS-to-grid if dispatch ever produces it (e.g. under an LP with a positive FiT).
       </p>
       <div class='month-controls'>
         <label for='month-select'>Month:</label>
@@ -1641,6 +1663,19 @@ _MODAL_HTML_TEMPLATE = """
         <div id='monthly-chart-with' class='chart'></div>
         <div class='chart-tooltip' id='monthly-tt-with'></div>
       </div>
+
+      <h4 id='bess-heading'>BESS dispatch — charge, discharge &amp; SoC</h4>
+      <p class='note'>
+        Charge (positive) and discharge (negative) in kW each 30-min interval,
+        plus the state of charge (kWh) line for the same month. Charge is sourced
+        from on-site solar surplus by default (no grid-charging unless enabled);
+        discharge fires when load &gt; solar in expensive-quartile intervals.
+      </p>
+      <div class='chart-wrap'>
+        <div id='monthly-chart-bess' class='chart'></div>
+        <div class='chart-tooltip' id='monthly-tt-bess'></div>
+      </div>
+      <div id='monthly-chart-bess-soc' class='chart'></div>
     </div>
   </div>
 </div>
@@ -2154,6 +2189,48 @@ _MODAL_SCRIPT = """
       yMaxRef: refMax,
     });
     attachTooltip(withDiv, ttWith, withPos.concat(withNeg), startIso);
+
+    drawBessMonthly(cfg, monthKey, xLabels, startIso);
+  }
+
+  function drawBessMonthly(cfg, monthKey, xLabels, startIso) {
+    var c = data.configs[cfg] || {};
+    var chargeKw = (c.monthly_bess_charge_kw_by_month || {})[monthKey] || [];
+    var dischargeKw = (c.monthly_bess_discharge_kw_by_month || {})[monthKey] || [];
+    var socKwh = (c.monthly_bess_soc_kwh_by_month || {})[monthKey] || [];
+    var bessDiv = document.getElementById('monthly-chart-bess');
+    var bessTt = document.getElementById('monthly-tt-bess');
+    var socDiv = document.getElementById('monthly-chart-bess-soc');
+    var n = Math.max(chargeKw.length, dischargeKw.length, socKwh.length);
+    if (!n) {
+      bessDiv.innerHTML = '<p class="note">No BESS data for this month (no battery in this config, or no dispatch).</p>';
+      socDiv.innerHTML = '';
+      return;
+    }
+    // Charge above zero, discharge below zero.
+    var posSeries = [{name: 'BESS charge', kw: chargeKw, color: '#0d9488'}];
+    var negSeries = [{name: 'BESS discharge', kw: dischargeKw, color: '#f59e0b', negative: true}];
+    bessDiv.innerHTML = svgStackedBarChart(posSeries, negSeries, {
+      title: 'BESS charge (above zero) / discharge (below zero) — kW per 30-min',
+      xLabels: xLabels,
+    });
+    attachTooltip(bessDiv, bessTt, posSeries.concat(negSeries), startIso);
+    // SoC line chart underneath — full month at 30-min cadence.
+    var socX = [];
+    var socY = [];
+    for (var i = 0; i < socKwh.length; i++) {
+      socX.push(i);
+      socY.push(socKwh[i]);
+    }
+    socDiv.innerHTML = svgLineChart(
+      [{name: 'SoC (kWh)', color: '#1e3a8a', x: socX, y: socY}],
+      {
+        title: 'BESS state of charge — kWh',
+        xLabel: '30-min interval (' + startIso.slice(0, 7) + ')',
+        yLabel: 'kWh',
+        height: 200,
+      },
+    );
   }
 
   function populateMonthSelect(cfg) {
