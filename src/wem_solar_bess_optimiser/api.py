@@ -178,6 +178,12 @@ class ConfigSummary:
     npv_aud: float
     irr_pct: Optional[float]
     payback_years: Optional[float]
+    # Stage-2 developer overlay roll-up — None when the config has
+    # non-positive self-funded NPV or the developer config is disabled.
+    dev_feasible: bool = False
+    dev_ppa_min_per_kwh: Optional[float] = None
+    dev_ppa_max_per_kwh: Optional[float] = None
+    dev_equity_irr_at_ppa_min_pct: Optional[float] = None
 
 
 @dataclass
@@ -530,6 +536,10 @@ def _solar_extra(
 
 
 def _cfg_to_summary(cfg) -> ConfigSummary:
+    dev = getattr(cfg, "developer", None)
+    dev_eq_irr_at_min = None
+    if dev is not None and dev.feasible and dev.price_points:
+        dev_eq_irr_at_min = dev.price_points[0].equity_irr_pct
     return ConfigSummary(
         solar_dc_kw=cfg.year1.solar.dc_kw,
         bess_kwh=cfg.year1.bess.energy_kwh,
@@ -542,4 +552,12 @@ def _cfg_to_summary(cfg) -> ConfigSummary:
         npv_aud=cfg.npv_aud,
         irr_pct=(cfg.irr * 100) if cfg.irr is not None else None,
         payback_years=cfg.payback_years,
+        dev_feasible=bool(dev.feasible) if dev is not None else False,
+        dev_ppa_min_per_kwh=(
+            dev.ppa_min_per_kwh if (dev is not None and dev.feasible) else None
+        ),
+        dev_ppa_max_per_kwh=(
+            dev.ppa_max_per_kwh if (dev is not None and dev.feasible) else None
+        ),
+        dev_equity_irr_at_ppa_min_pct=dev_eq_irr_at_min,
     )

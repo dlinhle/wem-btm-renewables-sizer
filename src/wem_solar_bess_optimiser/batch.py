@@ -187,29 +187,22 @@ def run_batch(
             top3 = [_config_summary(c) for c in sorted_configs[:3]]
             # Stage-2 (developer overlay) roll-up — count feasible PPA
             # bands among positive-NPV configs, and remember the best
-            # (widest, lowest-floor) bracket so the batch summary can
-            # surface viable PPA opportunities at a glance.
+            # (lowest-floor) bracket so the batch summary can surface
+            # viable PPA opportunities at a glance. ConfigSummary carries
+            # the dev_* fields flat (see api.ConfigSummary).
             positive_npv = [c for c in sw.configs if c.npv_aud > 0]
-            feasible = [
-                c for c in positive_npv
-                if getattr(c, "developer", None) is not None
-                and c.developer.feasible
-            ]
+            feasible = [c for c in positive_npv if c.dev_feasible]
             best_dev = min(
                 feasible,
-                key=lambda c: c.developer.ppa_min_per_kwh
-                if c.developer.ppa_min_per_kwh is not None else float("inf"),
+                key=lambda c: c.dev_ppa_min_per_kwh
+                if c.dev_ppa_min_per_kwh is not None else float("inf"),
                 default=None,
             )
-            dev_best_min = (
-                best_dev.developer.ppa_min_per_kwh if best_dev is not None else None
+            dev_best_min = best_dev.dev_ppa_min_per_kwh if best_dev is not None else None
+            dev_best_max = best_dev.dev_ppa_max_per_kwh if best_dev is not None else None
+            dev_best_eq_irr = (
+                best_dev.dev_equity_irr_at_ppa_min_pct if best_dev is not None else None
             )
-            dev_best_max = (
-                best_dev.developer.ppa_max_per_kwh if best_dev is not None else None
-            )
-            dev_best_eq_irr = None
-            if best_dev is not None and best_dev.developer.price_points:
-                dev_best_eq_irr = best_dev.developer.price_points[0].equity_irr_pct
             results.append(ProjectResult(
                 name=proj_name,
                 load_file=load_path,
@@ -270,24 +263,26 @@ def run_batch(
 
 
 def _config_summary(cfg) -> dict[str, Any]:
-    dev = getattr(cfg, "developer", None)
+    """Flatten a ConfigSummary (from SweepSummary.configs) for the batch
+    summary JSON. ConfigSummary is the flat JSON-friendly shape produced
+    by run_sizing_sweep, NOT the rich ConfigFullResult — fields are
+    already flat (no .year1 attribute).
+    """
     return {
-        "solar_dc_kw": cfg.year1.solar.dc_kw,
-        "bess_kwh": cfg.year1.bess.energy_kwh,
-        "bess_kw": cfg.year1.bess.power_kw,
-        "tariff": cfg.year1.tariff,
-        "ircr_capacity_mw": cfg.year1.ircr_capacity_mw,
-        "savings_year1_aud": cfg.year1.savings_year1,
-        "renewable_pct_year1": cfg.year1.renewable_penetration_year1,
+        "solar_dc_kw": cfg.solar_dc_kw,
+        "bess_kwh": cfg.bess_kwh,
+        "bess_kw": cfg.bess_kw,
+        "tariff": cfg.tariff,
+        "ircr_capacity_mw": cfg.ircr_capacity_mw,
+        "savings_year1_aud": cfg.savings_year1_aud,
+        "renewable_pct_year1": cfg.renewable_pct_year1,
         "capex_aud": cfg.capex_aud,
         "npv_aud": cfg.npv_aud,
-        "irr_pct": (cfg.irr * 100) if cfg.irr is not None else None,
+        "irr_pct": cfg.irr_pct,
         "payback_years": cfg.payback_years,
-        # Stage-2 developer overlay surfaced into the batch summary so the
-        # cross-project view can highlight where the PPA model is viable.
-        "dev_feasible": bool(dev.feasible) if dev is not None else False,
-        "dev_ppa_min_per_kwh": dev.ppa_min_per_kwh if (dev is not None and dev.feasible) else None,
-        "dev_ppa_max_per_kwh": dev.ppa_max_per_kwh if (dev is not None and dev.feasible) else None,
+        "dev_feasible": cfg.dev_feasible,
+        "dev_ppa_min_per_kwh": cfg.dev_ppa_min_per_kwh,
+        "dev_ppa_max_per_kwh": cfg.dev_ppa_max_per_kwh,
     }
 
 
