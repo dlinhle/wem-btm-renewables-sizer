@@ -184,8 +184,9 @@ class DeveloperConfig(BaseModel):
     Layered on top of any sized config with positive stage-1 NPV: the
     developer funds capex, charges a $/kWh PPA on renewable energy supplied
     to load, takes a development fee and an annual asset-management fee,
-    funds battery replacements from a sinking fund (latest-years-first out
-    of project free cashflow), raises non-recourse debt at constant P+I,
+    funds battery replacements from a sinking fund accrued evenly over the
+    battery's life window before each replacement, raises non-recourse debt
+    at constant P+I,
     and reports investor-project and equity returns.
     """
     enabled: bool = True

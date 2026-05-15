@@ -115,46 +115,56 @@ def test_amortising_debt_zero_principal():
 # ---------------------------------------------------------------------------
 
 
-def test_sinking_fund_latest_years_first():
-    # Replacement at year 10 of $200k. Free CF = $30k/year flat.
-    fcf = [30_000.0] * 25
-    contrib, balance, shortfall = _sinking_fund_schedule({10: 200_000.0}, fcf)
-    # 200k / 30k = 6.67 years. Latest-first: years 9,8,7,6,5,4 contribute 30k
-    # each (= 180k), year 3 contributes the remaining 20k. Years 1, 2 untouched.
-    assert sum(contrib[0:2]) == 0.0
-    for y_idx in (8, 7, 6, 5, 4, 3):
-        assert contrib[y_idx] == pytest.approx(30_000.0)
-    assert contrib[2] == pytest.approx(20_000.0)
-    # Balance after the replacement (year 10, idx 9) drops to 0.
-    assert balance[9] == pytest.approx(0.0, abs=1e-6)
-    # No shortfall.
-    assert shortfall.get(10, 0.0) == pytest.approx(0.0, abs=1e-3)
-
-
-def test_sinking_fund_shortfall_when_window_too_small():
-    # Replacement at year 2 of $100k; window is only year 1 with $30k CF.
-    fcf = [30_000.0] * 5
-    contrib, balance, shortfall = _sinking_fund_schedule({2: 100_000.0}, fcf)
-    assert contrib[0] == pytest.approx(30_000.0)
-    assert shortfall[2] == pytest.approx(70_000.0)
-
-
-def test_sinking_fund_two_replacements_windows_dont_overlap():
-    # Replacements at years 10 and 20, $100k each. Each window is years 1..9
-    # (for R=10) and 11..19 (for R=20). With $20k FCF flat, R=10 fund needs
-    # 5 yrs of $20k = $100k from years 9,8,7,6,5; R=20 fund needs the same
-    # from years 19,18,17,16,15.
-    fcf = [20_000.0] * 25
+def test_sinking_fund_even_spread_single_replacement():
+    # Replacement at year 10 of $200k, battery life 10y → spread evenly
+    # over years 1..10 = $20k/year. Balance is fully drawn at year 10.
     contrib, balance, shortfall = _sinking_fund_schedule(
-        {10: 100_000.0, 20: 100_000.0}, fcf
+        {10: 200_000.0}, n_years=25, accrual_window_years=10,
     )
-    assert all(shortfall.get(R, 0.0) == pytest.approx(0.0, abs=1e-3) for R in (10, 20))
-    # Years 5..9 contribute for R=10.
-    assert sum(contrib[4:9]) == pytest.approx(100_000.0)
-    # Years 15..19 contribute for R=20.
-    assert sum(contrib[14:19]) == pytest.approx(100_000.0)
-    # Years 0..3 untouched.
-    assert sum(contrib[0:4]) == 0.0
+    for y_idx in range(10):
+        assert contrib[y_idx] == pytest.approx(20_000.0)
+    # Years 11..25 receive no contribution.
+    assert sum(contrib[10:]) == 0.0
+    # Balance climbs $20k/year up to $200k at year 10, then drops to 0.
+    assert balance[8] == pytest.approx(180_000.0)
+    assert balance[9] == pytest.approx(0.0, abs=1e-6)
+    # No shortfall — even spread doesn't track shortfalls.
+    assert shortfall == {}
+
+
+def test_sinking_fund_short_window_truncates_evenly():
+    # Replacement at year 2 with 10y battery life — window truncates to
+    # 2 years (years 1 and 2). $100k / 2 = $50k each year. No shortfall
+    # in the new algorithm — the contribution itself just spikes.
+    contrib, balance, shortfall = _sinking_fund_schedule(
+        {2: 100_000.0}, n_years=5, accrual_window_years=10,
+    )
+    assert contrib[0] == pytest.approx(50_000.0)
+    assert contrib[1] == pytest.approx(50_000.0)
+    assert shortfall == {}
+
+
+def test_sinking_fund_two_replacements_non_overlapping_windows():
+    # 25y project, 10y batteries → replacements at years 10 and 20.
+    # Each accrual window = 10y. R=10 spreads over years 1..10 = $10k/yr;
+    # R=20 spreads over years 11..20 = $10k/yr. The two windows abut but
+    # don't overlap.
+    contrib, balance, shortfall = _sinking_fund_schedule(
+        {10: 100_000.0, 20: 100_000.0},
+        n_years=25,
+        accrual_window_years=10,
+    )
+    for y_idx in range(10):
+        assert contrib[y_idx] == pytest.approx(10_000.0)
+    for y_idx in range(10, 20):
+        assert contrib[y_idx] == pytest.approx(10_000.0)
+    assert sum(contrib[20:]) == 0.0
+    # Balance: $10k/year up to $100k at year 10 → 0 → $10k/year up to
+    # $100k at year 20 → 0.
+    assert balance[9] == pytest.approx(0.0, abs=1e-6)
+    assert balance[19] == pytest.approx(0.0, abs=1e-6)
+    assert balance[14] == pytest.approx(50_000.0)
+    assert shortfall == {}
 
 
 # ---------------------------------------------------------------------------

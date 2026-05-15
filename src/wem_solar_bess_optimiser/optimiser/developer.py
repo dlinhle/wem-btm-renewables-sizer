@@ -4,9 +4,10 @@ Layered on top of any stage-1 ``ConfigFullResult`` with positive self-funded
 NPV: the developer funds capex, charges a $/kWh PPA on renewable energy
 supplied to the customer's load, takes a development fee plus an annual
 asset-management fee, replaces the battery every ``battery_life_years`` from
-a sinking fund accrued out of project free cashflow (latest-years-first),
-raises debt at the configured loan-to-capex ratio and amortises constant
-P+I, and reports investor-project and equity returns.
+a sinking fund accrued **evenly over the battery's life window** preceding
+each replacement (so equity CF stays positive in more years), raises debt at
+the configured loan-to-capex ratio and amortises constant P+I, and reports
+investor-project and equity returns.
 
 The orchestrator is :func:`compute_developer_analysis`. It returns a
 :class:`DeveloperAnalysis` with the PPA-price-min / PPA-price-max bracket
@@ -184,71 +185,71 @@ def _replacement_schedule(
 
 def _sinking_fund_schedule(
     replacements: dict[int, float],
-    free_cashflow_pre_sf: list[float],
+    n_years: int,
+    accrual_window_years: int,
 ) -> tuple[list[float], list[float], dict[int, float]]:
-    """Allocate sinking-fund contributions latest-years-first within each
-    replacement's accrual window.
+    """Allocate sinking-fund contributions **evenly** across the
+    ``accrual_window_years`` ending at each replacement year.
 
-    Each replacement R has window [previous_replacement_year + 1 .. R - 1].
-    Walk backwards through the window; at each year take ``min(remaining,
-    max(0, free_CF[y] - already_committed[y]))``. Any unfunded balance at
-    year 1 of the window becomes a shortfall paid out of investor CF in
-    year R.
+    Spreading the contribution evenly (instead of concentrating it in the
+    years immediately before replacement) avoids spikes in investor /
+    equity cashflow and keeps equity cashflow positive in more years.
+
+    For each replacement at year R with amount A, the contribution in
+    every year y in ``max(1, R - accrual_window_years + 1) .. R`` is
+    ``A / window_actual`` where ``window_actual`` is the count of years
+    in that range. When ``R >= accrual_window_years`` this is exactly
+    ``A / accrual_window_years``; when the project (or the gap from the
+    previous replacement) is shorter, the window truncates and the
+    per-year contribution is correspondingly larger.
 
     Args:
-      replacements: {replacement_year_1indexed: gross_capex_aud}.
-      free_cashflow_pre_sf: list of length n_years; entry [y] is the
-        investor project cashflow for operating year y+1 BEFORE any
-        sinking-fund deductions or replacement out-of-pockets.
+      replacements: ``{replacement_year_1indexed: gross_capex_aud}``.
+      n_years: project life in years (length of the returned arrays).
+      accrual_window_years: number of years over which each replacement
+        is funded — typically equal to ``battery_life_years``.
 
     Returns:
-      (contribution_by_year, balance_by_year, shortfall_by_replacement_year)
-      where contribution_by_year and balance_by_year are length n_years,
-      indexed 0..n_years-1 for operating years 1..n_years.
+      ``(contribution_by_year, balance_by_year, shortfall_by_replacement_year)``
+      where the first two are length ``n_years`` indexed 0..n_years-1
+      for operating years 1..n_years. ``shortfall`` is always empty in
+      this algorithm — even spread doesn't track shortfall (any
+      single-year CF strain is visible in the investor CF itself).
     """
-    n = len(free_cashflow_pre_sf)
-    contribution = [0.0] * n
-    balance = [0.0] * n
+    contribution = [0.0] * n_years
+    balance = [0.0] * n_years
     shortfall: dict[int, float] = {}
-    if not replacements:
+    if not replacements or accrual_window_years <= 0:
         return contribution, balance, shortfall
 
     sorted_years = sorted(replacements)
     prev_R = 0
     for R in sorted_years:
         amount = replacements[R]
-        remaining = float(amount)
-        # Window: years (prev_R+1) .. (R-1). Convert to 0-indexed for the
-        # arrays: indices (prev_R) .. (R-2).
-        if R - 1 < 1:
-            shortfall[R] = remaining
+        # Window: years (R - window + 1) .. R, clamped to (prev_R + 1) .. R
+        # so subsequent replacements don't accrue into a window that's
+        # already paid out.
+        start_year = max(1, prev_R + 1, R - accrual_window_years + 1)
+        window_size = R - start_year + 1
+        if window_size <= 0:
+            shortfall[R] = amount
             prev_R = R
             continue
-        for y_one_indexed in range(R - 1, prev_R, -1):
-            idx = y_one_indexed - 1
-            available = max(0.0, free_cashflow_pre_sf[idx] - contribution[idx])
-            take = min(remaining, available)
-            if take > 0:
-                contribution[idx] += take
-                remaining -= take
-            if remaining <= 1e-9:
-                break
-        if remaining > 1e-9:
-            shortfall[R] = remaining
+        per_year = amount / float(window_size)
+        for y in range(start_year, R + 1):
+            idx = y - 1
+            if 0 <= idx < n_years:
+                contribution[idx] += per_year
         prev_R = R
 
-    # Compute the per-year balance: sum contributions until a withdrawal year.
+    # Per-year balance: sum contributions until each withdrawal year, then
+    # drop to zero (fund is fully drawn down by the replacement).
     running = 0.0
     repl_years = set(replacements)
-    for idx in range(n):
+    for idx in range(n_years):
         running += contribution[idx]
         if (idx + 1) in repl_years:
-            # The fund pays the funded portion at the start/end of the
-            # replacement year; for display purposes we show the balance
-            # immediately AFTER the withdrawal (drops back to 0 unless the
-            # shortfall is somehow surplus, which it can't be by construction).
-            funded = replacements[idx + 1] - shortfall.get(idx + 1, 0.0)
-            running = max(0.0, running - funded)
+            running = max(0.0, running - replacements[idx + 1])
         balance[idx] = running
     return contribution, balance, shortfall
 
@@ -304,18 +305,22 @@ def _build_price_point(
     ppa_rev = _ppa_revenue_by_year(ppa_price, renewable_kwh_by_year, dev.ppa_escalation_pct)
     amc = _amc_by_year(capex, dev.amc_pct_of_capex_per_year, finance.opex_escalation_pct, n_years)
 
-    # Free cashflow pre sinking fund (year-by-year, length n_years):
-    #   FCF_pre_SF = PPA revenue − stage-1 OPEX − AMC
-    fcf_pre_sf = [
-        ppa_rev[y] - cfg.opex_by_year[y] - amc[y]
-        for y in range(n_years)
-    ]
-    sf_contrib, sf_balance, shortfall = _sinking_fund_schedule(replacements, fcf_pre_sf)
+    # Sinking-fund contributions: spread evenly across the battery-life
+    # window ending at each replacement so equity CF stays positive in
+    # more years. Independent of free cashflow (no FCF gating).
+    sf_contrib, sf_balance, shortfall = _sinking_fund_schedule(
+        replacements,
+        n_years=n_years,
+        accrual_window_years=dev.battery_life_years,
+    )
 
-    # Investor project cashflow (post-fees, post-sinking-fund):
+    # Investor project cashflow (post-fees, post-sinking-fund). Each
+    # year: PPA revenue − stage-1 OPEX − AMC − sinking-fund contribution.
+    # The replacement-year withdrawal nets out against the fund balance,
+    # so no separate deduction is needed in the cashflow.
     inv_cf: list[float] = [-(capex + dev_fee)]
     for y in range(n_years):
-        cf = fcf_pre_sf[y] - sf_contrib[y]
+        cf = ppa_rev[y] - cfg.opex_by_year[y] - amc[y] - sf_contrib[y]
         if (y + 1) in replacements:
             cf -= shortfall.get(y + 1, 0.0)
         inv_cf.append(cf)
