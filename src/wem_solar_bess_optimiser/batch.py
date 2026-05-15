@@ -107,6 +107,14 @@ class ProjectResult:
     nmi: Optional[str] = None
     tariff: Optional[str] = None
     error: Optional[str] = None
+    # Stage-2 (developer overlay) roll-up: count + best PPA bracket among
+    # positive-NPV configs. Lets the batch summary flag where the PPA
+    # model is viable without opening each project.
+    dev_feasible_configs: int = 0
+    dev_total_positive_npv_configs: int = 0
+    dev_best_ppa_min_per_kwh: Optional[float] = None
+    dev_best_ppa_max_per_kwh: Optional[float] = None
+    dev_best_equity_irr_at_ppa_min_pct: Optional[float] = None
 
 
 @dataclass
@@ -177,6 +185,31 @@ def run_batch(
             )
             sorted_configs = sorted(sw.configs, key=lambda c: -c.npv_aud)
             top3 = [_config_summary(c) for c in sorted_configs[:3]]
+            # Stage-2 (developer overlay) roll-up — count feasible PPA
+            # bands among positive-NPV configs, and remember the best
+            # (widest, lowest-floor) bracket so the batch summary can
+            # surface viable PPA opportunities at a glance.
+            positive_npv = [c for c in sw.configs if c.npv_aud > 0]
+            feasible = [
+                c for c in positive_npv
+                if getattr(c, "developer", None) is not None
+                and c.developer.feasible
+            ]
+            best_dev = min(
+                feasible,
+                key=lambda c: c.developer.ppa_min_per_kwh
+                if c.developer.ppa_min_per_kwh is not None else float("inf"),
+                default=None,
+            )
+            dev_best_min = (
+                best_dev.developer.ppa_min_per_kwh if best_dev is not None else None
+            )
+            dev_best_max = (
+                best_dev.developer.ppa_max_per_kwh if best_dev is not None else None
+            )
+            dev_best_eq_irr = None
+            if best_dev is not None and best_dev.developer.price_points:
+                dev_best_eq_irr = best_dev.developer.price_points[0].equity_irr_pct
             results.append(ProjectResult(
                 name=proj_name,
                 load_file=load_path,
@@ -191,8 +224,22 @@ def run_batch(
                 annual_mwh=float(load.sum() / 1000.0),
                 nmi=str(load.attrs.get("nmi") or "") or None,
                 tariff=sw.best.tariff,
+                dev_feasible_configs=len(feasible),
+                dev_total_positive_npv_configs=len(positive_npv),
+                dev_best_ppa_min_per_kwh=dev_best_min,
+                dev_best_ppa_max_per_kwh=dev_best_max,
+                dev_best_equity_irr_at_ppa_min_pct=dev_best_eq_irr,
             ))
-            progress("done", f"  -> top NPV ${sw.best.npv_aud:,.0f}, top tariff {sw.best.tariff}")
+            dev_msg = (
+                f", {len(feasible)}/{len(positive_npv)} configs developer-feasible"
+                + (f" (best PPA min ${dev_best_min:.4f}/kWh)" if dev_best_min is not None else "")
+                if positive_npv else ""
+            )
+            progress(
+                "done",
+                f"  -> top NPV ${sw.best.npv_aud:,.0f}, top tariff {sw.best.tariff}"
+                + dev_msg,
+            )
         except Exception as exc:  # noqa: BLE001
             err = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
             (proj_out.parent / f"{proj_out.name}.error.txt").write_text(err, encoding="utf-8")
@@ -223,6 +270,7 @@ def run_batch(
 
 
 def _config_summary(cfg) -> dict[str, Any]:
+    dev = getattr(cfg, "developer", None)
     return {
         "solar_dc_kw": cfg.year1.solar.dc_kw,
         "bess_kwh": cfg.year1.bess.energy_kwh,
@@ -235,6 +283,11 @@ def _config_summary(cfg) -> dict[str, Any]:
         "npv_aud": cfg.npv_aud,
         "irr_pct": (cfg.irr * 100) if cfg.irr is not None else None,
         "payback_years": cfg.payback_years,
+        # Stage-2 developer overlay surfaced into the batch summary so the
+        # cross-project view can highlight where the PPA model is viable.
+        "dev_feasible": bool(dev.feasible) if dev is not None else False,
+        "dev_ppa_min_per_kwh": dev.ppa_min_per_kwh if (dev is not None and dev.feasible) else None,
+        "dev_ppa_max_per_kwh": dev.ppa_max_per_kwh if (dev is not None and dev.feasible) else None,
     }
 
 
@@ -379,6 +432,9 @@ _BATCH_STYLE = """
 def _write_batch_html(batch: BatchResult) -> None:
     succ = [p for p in batch.projects if p.success]
     fail = [p for p in batch.projects if not p.success]
+    dev_feasible_projects = [
+        p for p in succ if p.dev_feasible_configs and p.dev_feasible_configs > 0
+    ]
     cards = "".join(_project_card_html(p) for p in batch.projects)
     summary_kpi = (
         f"<div class='kpi-grid'>"
@@ -388,8 +444,13 @@ def _write_batch_html(batch: BatchResult) -> None:
         f"<div class='value'>{len(succ)}</div></div>"
         f"<div class='kpi {'bad' if fail else ''}'><div class='label'>Failed</div>"
         f"<div class='value'>{len(fail)}</div></div>"
+        f"<div class='kpi {'good' if dev_feasible_projects else ''}'>"
+        f"<div class='label'>Developer-feasible projects</div>"
+        f"<div class='value'>{len(dev_feasible_projects)}</div>"
+        f"<div class='sub'>at least one config with viable PPA bracket</div></div>"
         f"</div>"
     )
+    dev_table = _dev_feasible_table_html(dev_feasible_projects)
     html = (
         f"<!doctype html><html><head><meta charset='utf-8'>"
         f"<title>Batch summary — {batch.batch_name}</title>"
@@ -399,6 +460,7 @@ def _write_batch_html(batch: BatchResult) -> None:
         f"Started {batch.started_at} · Finished {batch.finished_at}</div></header>"
         f"<div class='container'>"
         f"<h2>Overview</h2>{summary_kpi}"
+        f"{dev_table}"
         f"<h2>Per-project top 3 configurations (sorted by NPV)</h2>"
         f"<div class='batch-grid'>{cards}</div>"
         f"</div>"
@@ -406,6 +468,72 @@ def _write_batch_html(batch: BatchResult) -> None:
         f"</body></html>"
     )
     (batch.batch_dir / "batch_summary.html").write_text(html, encoding="utf-8")
+
+
+def _dev_feasible_table_html(projects: list[ProjectResult]) -> str:
+    """Roll-up table of developer-feasible projects across the batch.
+
+    One row per project that has at least one viable PPA bracket. Sorted
+    by ppa_min ascending so the projects with the most generous developer
+    economics float to the top.
+    """
+    if not projects:
+        return (
+            "<h2>Developer-overlay viability</h2>"
+            "<p class='note muted'>No project in this batch produced a "
+            "config where the developer's PPA bracket is feasible "
+            "(equity-IRR floor below customer-savings cap). Either the "
+            "equity-IRR target is too high for these sites or year-1 "
+            "customer savings are too thin to support a PPA at all.</p>"
+        )
+    rows = sorted(
+        projects,
+        key=lambda p: (
+            p.dev_best_ppa_min_per_kwh
+            if p.dev_best_ppa_min_per_kwh is not None else float("inf")
+        ),
+    )
+    body = ""
+    for p in rows:
+        ppa_min = (
+            f"${p.dev_best_ppa_min_per_kwh:.4f}/kWh"
+            if p.dev_best_ppa_min_per_kwh is not None else "—"
+        )
+        ppa_max = (
+            f"${p.dev_best_ppa_max_per_kwh:.4f}/kWh"
+            if p.dev_best_ppa_max_per_kwh is not None else "—"
+        )
+        eq_irr = (
+            f"{p.dev_best_equity_irr_at_ppa_min_pct:.1f}%"
+            if p.dev_best_equity_irr_at_ppa_min_pct is not None else "—"
+        )
+        body += (
+            f"<tr>"
+            f"<td>{p.name}</td>"
+            f"<td>{p.nmi or '—'}</td>"
+            f"<td>{p.tariff or '—'}</td>"
+            f"<td>{_fmt_money(p.best_npv_aud)}</td>"
+            f"<td>{p.dev_feasible_configs}/{p.dev_total_positive_npv_configs}</td>"
+            f"<td>{ppa_min}</td>"
+            f"<td>{ppa_max}</td>"
+            f"<td>{eq_irr}</td>"
+            f"</tr>"
+        )
+    return (
+        "<h2>Developer-overlay viability — projects with at least one viable PPA bracket</h2>"
+        "<p class='note'>Best developer bracket per project. <b>PPA min</b> is the "
+        "smallest $/kWh the developer can charge while still hitting the equity-IRR "
+        "floor; <b>PPA max</b> is the largest before year-1 customer savings go "
+        "negative; <b>Equity IRR at min</b> is the equity return at the floor "
+        "(i.e. exactly the IRR target by construction).</p>"
+        "<div class='table-scroll'><table class='summary'>"
+        "<thead><tr>"
+        "<th>Project</th><th>NMI</th><th>Best WP tariff</th><th>Best self-funded NPV</th>"
+        "<th>Feasible / +NPV configs</th>"
+        "<th>Best PPA min</th><th>Best PPA max</th><th>Equity IRR at min</th>"
+        "</tr></thead>"
+        f"<tbody>{body}</tbody></table></div>"
+    )
 
 
 def _write_batch_pdf(batch: BatchResult) -> None:

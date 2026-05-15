@@ -3052,6 +3052,14 @@ _HTML_STYLE = """
     background: #fff; border-radius: 10px; max-width: 1080px; width: 100%;
     box-shadow: 0 20px 50px rgba(15, 23, 42, 0.30);
   }
+  /* PPA pricing sensitivity has 13 columns — give it more horizontal room
+     so the rightmost "View cashflows" button stays visible. */
+  #developer-modal .modal { max-width: 1480px; }
+  #developer-detail-modal .modal { max-width: 1280px; }
+  #developer-sens { font-size: 12.5px; }
+  #developer-sens th, #developer-sens td {
+    padding: 6px 8px; white-space: nowrap;
+  }
   .modal-header {
     display: flex; align-items: center; justify-content: space-between;
     padding: 16px 24px; border-bottom: 1px solid var(--line);
@@ -3637,6 +3645,31 @@ def _render_html(
         f"stage 1 = <i>is the system itself economic?</i>; "
         f"stage 2 = <i>given it's economic, can a developer build it and earn an "
         f"acceptable return while still leaving the customer with savings?</i></p>"
+        f"</details>"
+        f"<details class='note' style='margin:6px 0 14px; padding:8px 12px; "
+        f"background:#f8fafc; border-left:3px solid #1e3a8a;'>"
+        f"<summary style='cursor:pointer; font-weight:600;'>Dispatch &amp; "
+        f"export accounting</summary>"
+        f"<p style='margin:6px 0 0;'><b>BESS dispatch</b> is rule-based by "
+        f"default (see <code>dispatch</code> in the assumptions card). The "
+        f"rule each 30-min interval: <i>charge the BESS from any surplus "
+        f"solar after meeting load; otherwise discharge to load when load "
+        f"exceeds solar</i>. SoC bounds, round-trip efficiency and "
+        f"per-interval power limits come from the system standard "
+        f"assumptions. No grid-charging by default (BESS stays on-site "
+        f"solar). LP dispatch can be enabled with <code>--dispatch lp</code> "
+        f"for perfect-foresight benchmarking.</p>"
+        f"<p style='margin:6px 0 0;'><b>Solar export</b> in the outputs "
+        f"(<code>solar_exported_mwh</code>, <code>grid_export_mwh</code>) is "
+        f"the volume of solar that the BESS could not absorb and the load "
+        f"did not consume — this is energy <em>physically pushed to the "
+        f"grid</em>. We <em>do not</em> curtail solar generation when "
+        f"export prices are low or when an export limit is binding: the "
+        f"model exports it all and credits it at the configured feed-in "
+        f"rate (default $0/MWh). On a real site, some of this would either "
+        f"be curtailed at the inverter (export limit) or lost to "
+        f"clipping — a simplification we've taken because it's conservative "
+        f"for NPV (exports are revenue-positive at any FiT &gt; 0).</p>"
         f"</details>"
         f"{rows_html}"
         f"{assumptions_html}"
