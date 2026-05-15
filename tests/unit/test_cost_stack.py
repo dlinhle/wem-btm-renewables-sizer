@@ -31,11 +31,12 @@ def test_energy_tou_window_classification():
     inp = load_cost_stack(TEMPLATE)
     load = _flat_load(12, 10.0)
     e = energy_cost_series(load, inp)
-    # Peak window: 15-21 weekdays. Off-peak everywhere else.
+    # Peak window: 08:00-22:00 weekdays (WA C&I retail convention).
+    # Off-peak everywhere else. See cost_stack_template.yaml.
     peak_rate = 180.0  # $/MWh FY26
     off_rate = 75.0
     idx = load.index
-    is_peak = (idx.dayofweek < 5) & (idx.hour >= 15) & (idx.hour < 21)
+    is_peak = (idx.dayofweek < 5) & (idx.hour >= 8) & (idx.hour < 22)
     # FY transitions: idx may span multiple FYs; pick only FY26 intervals.
     fy26 = (idx >= pd.Timestamp("2025-07-01")) & (idx < pd.Timestamp("2026-07-01"))
     peak_kwh = float(load[is_peak & fy26].sum())

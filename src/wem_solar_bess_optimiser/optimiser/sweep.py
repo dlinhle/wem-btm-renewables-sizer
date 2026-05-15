@@ -18,8 +18,9 @@ from ..domain.types import (
     SiteStandingData,
     SolarConfig,
 )
+from ..cost_stack.stack import compute_cost_stack
 from .developer import DeveloperAnalysis, compute_developer_analysis
-from .replay import ProjectLifeResult, project_life_replay
+from .replay import AnnualKPI, ProjectLifeResult, project_life_replay
 from .year1 import Year1Result, evaluate_year1
 
 
@@ -110,6 +111,17 @@ def _evaluate_cell(
     coupling: str,
 ) -> ConfigFullResult:
     """Evaluate one (solar_kw, bess_kwh) cell. Identical math to the original loop body."""
+    # No-system baseline short-circuit: both solar < 1 kW and BESS < 1 kWh
+    # means the (0, 0) reference cell. Skip the divide-by-zero clamp + full
+    # dispatch path and return a deterministic zero-system result so the
+    # row's financial metrics are an honest "nothing happened" rather than
+    # the phantom-system artefact (spurious IRR, fractional capex from STC
+    # discounts, asymmetric export accounting that flips savings negative).
+    if s_kw < 1.0 and b_kwh < 1.0:
+        return _make_no_system_config(
+            load=load, site=site, cost_inputs=cost_inputs,
+            finance=finance, tariff=tariff, coupling=coupling,
+        )
     s_kw_eff = max(s_kw, 0.0001)
     inv_kw = s_kw_eff / max(opt.dc_ac_ratio, 1e-9)
     inv_kw_eff = max(inv_kw, 0.0001)
@@ -151,6 +163,153 @@ def _evaluate_cell(
         annual_kpi_by_year=plr.annual_kpi_by_year,
         capex_breakdown=plr.capex_breakdown,
         cashflows=plr.cashflows,
+    )
+
+
+def _make_no_system_config(
+    *,
+    load: pd.Series,
+    site: SiteStandingData,
+    cost_inputs: CostStackInputs,
+    finance: FinanceConfig,
+    tariff: str,
+    coupling: str,
+) -> ConfigFullResult:
+    """Build a deterministic zero-system ``ConfigFullResult`` for the (0,0) cell.
+
+    Used in place of the phantom-system clamp (`max(0, 0.0001)`) so the
+    baseline row reports a clean "nothing happened":
+
+    - capex / savings / NPV all exactly zero; IRR and payback both ``None``
+    - ``baseline_cost_year1 == with_system_cost_year1`` (one cost-stack
+      call, same value on both sides), so savings_year1 = 0 by construction
+    - all 30-min series are zero except ``grid_import_kwh = load``
+      (when no system exists, every kWh of load comes from grid)
+    - ``annual_kpi_by_year`` is padded to ``project_life_years`` with the
+      year-1 baseline cost replicated (no escalation — the no-system row is
+      a reference, not a real cashflow)
+    """
+    n_years = finance.project_life_years
+    baseline = compute_cost_stack(load, site, cost_inputs, tariff=tariff)
+    zeros = pd.Series(0.0, index=load.index)
+    solar_cfg = SolarConfig(
+        dc_kw=0.0, inverter_kw=0.0, profile_source="user_csv", coupling=coupling,
+    )
+    bess_cfg = BESSConfig(power_kw=0.0, energy_kwh=0.0, coupling=coupling)
+
+    def _breakdown(res) -> dict:
+        return {
+            "energy": float(res.energy_aud),
+            "network": float(res.network_aud),
+            "ircr": float(res.ircr_aud),
+            "ess": float(res.ess_aud),
+            "market_fees": float(res.market_fees_aud),
+            "lgc": float(res.lgc_aud),
+            "stc": float(res.stc_aud),
+            "renewable_product": float(res.renewable_product_aud),
+            "losses_uplift": float(res.losses_uplift_aud),
+            "export_revenue": -float(res.export_revenue_aud),
+            "total": float(res.total_aud),
+        }
+
+    ircr_meth = baseline.methodology.get("ircr", {})
+    by_cap = ircr_meth.get("by_cap_year", {})
+    if by_cap:
+        caps = [
+            info["median_mw"] * info["tdl"] * info["total"]
+            * (1.0 + info["srcc_pct"] / 100.0)
+            for info in by_cap.values()
+        ]
+        ircr_mw = float(sum(caps) / len(caps))
+    else:
+        ircr_mw = 0.0
+
+    # Monthly kVA from the actual load (no system → grid import = load).
+    kw = load * 2.0
+    kva = kw / max(site.assumed_power_factor, 1e-9)
+    monthly_kva = kva.groupby([kva.index.year, kva.index.month]).max().to_dict()
+
+    y1 = Year1Result(
+        config_id="s0_b0",
+        solar=solar_cfg,
+        bess=bess_cfg,
+        baseline_cost_year1=baseline.total_aud,
+        with_system_cost_year1=baseline.total_aud,
+        savings_year1=0.0,
+        network_cost_year1=baseline.network_aud,
+        energy_cost_year1=baseline.energy_aud,
+        lgc_cost_year1=baseline.lgc_aud,
+        stc_cost_year1=baseline.stc_aud,
+        ircr_cost_year1=baseline.ircr_aud,
+        ess_cost_year1=baseline.ess_aud,
+        market_fees_cost_year1=baseline.market_fees_aud,
+        renewable_product_cost_year1=baseline.renewable_product_aud,
+        losses_uplift_year1=baseline.losses_uplift_aud,
+        bess_charge_kwh=zeros.copy(),
+        bess_discharge_kwh=zeros.copy(),
+        bess_soc_kwh=zeros.copy(),
+        solar_ac_kwh=zeros.copy(),
+        grid_import_kwh=load.copy(),
+        grid_export_kwh=zeros.copy(),
+        renewable_penetration_year1=0.0,
+        annual_solar_generation_kwh=0.0,
+        annual_solar_self_consumption_kwh=0.0,
+        annual_solar_export_kwh=0.0,
+        annual_bess_throughput_kwh=0.0,
+        bess_cycles_year1=0.0,
+        monthly_peak_kva_with_system=monthly_kva,
+        dispatch_strategy="no_system",
+        runtime_seconds=0.0,
+        ircr_capacity_mw=ircr_mw,
+        tariff=tariff,
+        baseline_breakdown=_breakdown(baseline),
+        with_system_breakdown=_breakdown(baseline),
+        ircr_breakdown=ircr_meth,
+    )
+    annual_kpis: list[AnnualKPI] = []
+    load_kwh_total = float(load.sum())
+    for y in range(n_years):
+        annual_kpis.append(AnnualKPI(
+            year=y + 1,
+            load_kwh=load_kwh_total,
+            grid_import_kwh=load_kwh_total,
+            grid_export_kwh=0.0,
+            solar_generation_kwh=0.0,
+            solar_self_consumption_kwh=0.0,
+            solar_export_kwh=0.0,
+            solar_absorbed_kwh=0.0,
+            bess_charge_kwh=0.0,
+            bess_discharge_kwh=0.0,
+            renewable_supplied_kwh=0.0,
+            absorption_pct=None,
+            penetration_pct=0.0,
+            ircr_capacity_mw=ircr_mw,
+            baseline_cost_aud=baseline.total_aud,
+            with_system_cost_aud=baseline.total_aud,
+            savings_aud=0.0,
+            opex_aud=0.0,
+            cashflow_aud=0.0,
+        ))
+    return ConfigFullResult(
+        year1=y1,
+        capex_aud=0.0,
+        opex_by_year=[0.0] * n_years,
+        savings_by_year=[0.0] * n_years,
+        npv_aud=0.0,
+        irr=None,
+        payback_years=None,
+        network_fy_fallback_years=[],
+        annual_kpi_by_year=annual_kpis,
+        capex_breakdown={
+            "capex_solar": 0.0,
+            "capex_bess_energy": 0.0,
+            "capex_bess_power": 0.0,
+            "capex_bos": 0.0,
+            "discount_solar": 0.0,
+            "discount_bess": 0.0,
+            "year0_total": 0.0,
+        },
+        cashflows=[0.0] * (n_years + 1),
     )
 
 
