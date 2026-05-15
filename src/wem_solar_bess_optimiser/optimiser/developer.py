@@ -43,15 +43,23 @@ class PPAPricePoint:
     equity_irr_pct: Optional[float]
     year1_equity_yield_pct: Optional[float]
     avg_life_equity_yield_pct: Optional[float]
+    # Developer Project IRR (post-fees, pre-debt). Historically named
+    # `investor_project_irr_pct`; field name retained for backwards
+    # compatibility but rendered as "Developer Project IRR" in all reports.
     investor_project_irr_pct: Optional[float]
     # Customer view
     year1_customer_savings_aud: float
     pct_reduction_total_elec_cost: float
     year1_greenpower_aud: float
+    # Management fees — surfaced for the modal's KPI tiles.
+    dev_fee_aud: float = 0.0                # year-0, equity-funded
+    dev_fee_pct_of_capex: float = 0.0
+    amc_year1_aud: float = 0.0
+    amc_pct_of_capex_per_year: float = 0.0
     # Capital structure
-    debt_aud: float
-    equity_aud: float
-    lvr_pct: float
+    debt_aud: float = 0.0
+    equity_aud: float = 0.0
+    lvr_pct: float = 0.0
     # Per-year detail for the second-level drill-down modal
     investor_project_cashflows: list[float] = field(default_factory=list)
     debt_service_cashflows: list[float] = field(default_factory=list)
@@ -350,6 +358,10 @@ def _build_price_point(
         year1_customer_savings_aud=customer_savings_y1,
         pct_reduction_total_elec_cost=pct_reduction,
         year1_greenpower_aud=gp_y1,
+        dev_fee_aud=dev_fee,
+        dev_fee_pct_of_capex=dev.dev_fee_pct_of_capex,
+        amc_year1_aud=amc[0] if amc else 0.0,
+        amc_pct_of_capex_per_year=dev.amc_pct_of_capex_per_year,
         debt_aud=debt,
         equity_aud=equity_contribution,
         lvr_pct=(100.0 * debt / (debt + equity_contribution)) if (debt + equity_contribution) > 1e-9 else 0.0,

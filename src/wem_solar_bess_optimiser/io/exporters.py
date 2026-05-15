@@ -606,10 +606,11 @@ def _append_developer_sheets(
         "Equity IRR",
         "Year-1 equity yield",
         "Avg-life equity yield",
-        "Investor project IRR",
+        "Developer Project IRR",
         "Year-1 customer savings",
         "% reduction in total elec cost",
         "Year-1 GreenPower cost",
+        "Year-1 PPA paid by customer",
         "Debt $",
         "Equity $",
         "LVR %",
@@ -625,6 +626,7 @@ def _append_developer_sheets(
         return None if pct is None else float(pct) / 100.0
 
     for i, pp in enumerate(dev_analysis.price_points, start=2):
+        ppa_y1 = pp.ppa_revenue_by_year[0] if pp.ppa_revenue_by_year else 0.0
         row = [
             (pp.ppa_price_per_kwh, fmt_pp_kwh),
             (_to_frac(pp.equity_irr_pct), fmt_pct_oneplace),
@@ -634,6 +636,7 @@ def _append_developer_sheets(
             (pp.year1_customer_savings_aud, fmt_money_cell),
             (pp.pct_reduction_total_elec_cost, fmt_pct_oneplace),
             (pp.year1_greenpower_aud, fmt_money_cell),
+            (ppa_y1, fmt_money_cell),
             (pp.debt_aud, fmt_money_cell),
             (pp.equity_aud, fmt_money_cell),
             (pp.lvr_pct / 100.0, fmt_pct_oneplace),
@@ -646,7 +649,7 @@ def _append_developer_sheets(
             c.alignment = Alignment(horizontal="right")
 
     ss.column_dimensions["A"].width = 12
-    for letter in ("B", "C", "D", "E", "F", "G", "H", "I", "J", "K"):
+    for letter in ("B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"):
         ss.column_dimensions[letter].width = 18
     ss.freeze_panes = "B2"
 
@@ -721,8 +724,8 @@ def _append_developer_sheets(
             sheet.column_dimensions[get_column_letter(2 + i)].width = 14
         sheet.freeze_panes = "B4"
 
-    # --- Sheet: Investor_CF_by_PPA -----------------------------------------
-    inv = wb.create_sheet("Investor_CF_by_PPA")
+    # --- Sheet: Developer_CF_by_PPA ---------------------------------------
+    inv = wb.create_sheet("Developer_CF_by_PPA")
     inv_series = [pp.investor_project_cashflows for pp in dev_analysis.price_points]
     rev_series = [[0.0] + pp.ppa_revenue_by_year for pp in dev_analysis.price_points]
     amc_series = [[0.0] + [-x for x in pp.amc_by_year] for pp in dev_analysis.price_points]
@@ -748,16 +751,16 @@ def _append_developer_sheets(
     ]
     _write_year_matrix(
         inv,
-        title="Investor project cashflow by PPA price (post-fees, pre-debt)",
+        title="Developer Project cashflow by PPA price (post-fees, pre-debt)",
         sections=[
             ("Capex + dev fee", capex_devfee_series),
-            ("PPA revenue", rev_series),
+            ("PPA revenue (customer payments)", rev_series),
             ("Stage-1 OPEX", opex_series),
             ("AMC", amc_series),
             ("Sinking-fund contribution", sf_contrib_series),
             ("Replacement shortfall", repl_short_series),
-            ("Investor project CF", inv_series),
-            ("Cumulative investor CF", cumulative_inv),
+            ("Developer Project CF", inv_series),
+            ("Cumulative Developer Project CF", cumulative_inv),
         ],
     )
 
@@ -810,7 +813,7 @@ def _append_developer_sheets(
         eq,
         title="Equity cashflow by PPA price (post-fees, post-debt-service)",
         sections=[
-            ("Investor project CF", inv_series),
+            ("Developer Project CF", inv_series),
             ("Debt service", debt_service),
             ("Equity CF", eq_series),
             ("Cumulative equity CF", cumulative_eq),
@@ -1203,6 +1206,10 @@ _NUMERIC_COL_FORMATTERS = {
     "renewable_pct_year1": lambda v: f"{v:.1f}%",
     "irr_pct": lambda v: f"{v:.1f}%",
     "payback_years": lambda v: f"{v:.1f} yr",
+    # stage-2 developer overlay
+    "dev_ppa_min_per_kwh": lambda v: f"${v:.4f}/kWh",
+    "dev_ppa_max_per_kwh": lambda v: f"${v:.4f}/kWh",
+    "dev_feasible": lambda v: "Yes" if v in (True, "True", 1) else ("No" if v in (False, "False", 0) else "—"),
 }
 
 
@@ -1228,8 +1235,15 @@ _PRETTY_HEADER_NAMES = {
     "renewable_pct_year1": "Renewable %",
     "capex_aud": "Capex",
     "npv_aud": "NPV",
-    "irr_pct": "IRR",
+    # The "Self-funded" qualifier makes it obvious this is the stage-1
+    # customer-perspective IRR — distinct from the stage-2 Developer
+    # Project IRR surfaced in the developer overlay modal.
+    "irr_pct": "Self-funded IRR",
     "payback_years": "Payback",
+    # Stage-2 developer overlay (one row per config).
+    "dev_ppa_min_per_kwh": "Dev. PPA min",
+    "dev_ppa_max_per_kwh": "Dev. PPA max",
+    "dev_feasible": "Dev. feasible?",
 }
 
 
@@ -1390,6 +1404,10 @@ def _serialise_developer(dev) -> Optional[dict[str, Any]]:
                 "year1_customer_savings_aud": pp.year1_customer_savings_aud,
                 "pct_reduction_total_elec_cost": pp.pct_reduction_total_elec_cost,
                 "year1_greenpower_aud": pp.year1_greenpower_aud,
+                "dev_fee_aud": pp.dev_fee_aud,
+                "dev_fee_pct_of_capex": pp.dev_fee_pct_of_capex,
+                "amc_year1_aud": pp.amc_year1_aud,
+                "amc_pct_of_capex_per_year": pp.amc_pct_of_capex_per_year,
                 "debt_aud": pp.debt_aud,
                 "equity_aud": pp.equity_aud,
                 "lvr_pct": pp.lvr_pct,
@@ -1636,6 +1654,28 @@ _MODAL_HTML_TEMPLATE = """
     <div class='modal-body'>
       <p class='note' id='developer-modal-blurb'></p>
       <p class='note muted' id='developer-modal-bracket'></p>
+      <details class='note' style='margin:6px 0 14px;'>
+        <summary style='cursor:pointer; font-weight:600;'>What's the difference between this IRR and the stage-1 IRR?</summary>
+        <p style='margin:6px 0 0;'>
+          <b>Self-funded Project IRR</b> (stage 1, on the main outputs page) assumes the
+          host customer pays the capex themselves and keeps every dollar of grid-cost
+          savings. The system is treated as a customer asset; cashflows are
+          ``savings − OPEX`` over the project life.
+        </p>
+        <p style='margin:6px 0 0;'>
+          <b>Developer Project IRR</b> (this overlay, stage 2) assumes a third-party
+          developer funds the capex, charges a $/kWh PPA on renewable energy supplied
+          to the customer's load, takes a development fee + annual asset-management
+          fee, and replaces the battery from a sinking fund. The IRR is post-fees,
+          pre-debt, pre-tax — i.e. the unlevered return to the project entity.
+          <b>Equity IRR</b> below is post-debt-service (50% LTC at 8% over 10y by default).
+        </p>
+        <p style='margin:6px 0 0;'>
+          The two IRRs answer different questions: stage 1 = "is the box itself
+          economic?", stage 2 = "given that it's economic, can a developer build it
+          and earn an acceptable return while leaving the customer with savings?".
+        </p>
+      </details>
       <div class='table-scroll'>
         <table class='summary' id='developer-sens'><thead></thead><tbody></tbody></table>
       </div>
@@ -1653,8 +1693,15 @@ _MODAL_HTML_TEMPLATE = """
     <div class='modal-body'>
       <div class='modal-kpis' id='developer-detail-kpis'></div>
 
-      <h4>Investor project cashflow (post-fees, pre-debt)</h4>
-      <p class='note'>Year-0 capex + dev fee, then per-year PPA revenue net of stage-1 OPEX, AMC, sinking-fund contribution and any replacement shortfall.</p>
+      <h4>Annual PPA payments by customer</h4>
+      <p class='note'>$/kWh × renewable energy supplied to load each year. Escalates at the configured PPA escalator (default 2.5% p.a.).</p>
+      <div id='developer-ppa-chart' class='chart'></div>
+      <div class='table-scroll'>
+        <table class='summary' id='developer-ppa-table'><thead></thead><tbody></tbody></table>
+      </div>
+
+      <h4>Developer Project cashflow (post-fees, pre-debt)</h4>
+      <p class='note'>Year-0 capex + dev fee, then per-year PPA revenue net of stage-1 OPEX, AMC, sinking-fund contribution and any replacement shortfall. This is the unlevered project return to the developer entity — distinct from the customer's stage-1 self-funded IRR on the main outputs page.</p>
       <div id='developer-investor-chart' class='chart'></div>
       <div class='table-scroll'>
         <table class='summary' id='developer-investor-table'><thead></thead><tbody></tbody></table>
@@ -2351,13 +2398,16 @@ _MODAL_SCRIPT = """
 
     var headers = [
       ['PPA $/kWh', 4], ['Equity IRR', 1], ['Y1 equity yield', 1],
-      ['Avg-life equity yield', 1], ['Investor IRR', 1],
+      ['Avg-life equity yield', 1], ['Developer Project IRR', 1],
       ['Y1 customer savings', 'm'], ['% reduction total elec', 1],
-      ['Y1 GreenPower', 'm'], ['Debt $', 'm'], ['Equity $', 'm'], ['LVR %', 1],
+      ['Y1 GreenPower', 'm'], ['Y1 PPA paid by customer', 'm'],
+      ['Debt $', 'm'], ['Equity $', 'm'], ['LVR %', 1],
     ];
     var thead = '<tr>' + headers.map(function (h) { return '<th>' + h[0] + '</th>'; }).join('') + '</tr>';
     var body = d.price_points.map(function (pp, idx) {
       function pct(v) { return (v == null) ? '\\u2014' : Number(v).toFixed(2) + '%'; }
+      var ppaY1 = (pp.ppa_revenue_by_year && pp.ppa_revenue_by_year.length)
+        ? pp.ppa_revenue_by_year[0] : 0;
       return "<tr data-pp='" + idx + "' style='cursor:pointer;'>"
         + '<td>' + fmtMoneyKwh(pp.ppa_price_per_kwh) + '</td>'
         + '<td>' + pct(pp.equity_irr_pct) + '</td>'
@@ -2367,6 +2417,7 @@ _MODAL_SCRIPT = """
         + '<td>' + fmtMoney(pp.year1_customer_savings_aud) + '</td>'
         + '<td>' + (pp.pct_reduction_total_elec_cost * 100).toFixed(2) + '%</td>'
         + '<td>' + fmtMoney(pp.year1_greenpower_aud) + '</td>'
+        + '<td>' + fmtMoney(ppaY1) + '</td>'
         + '<td>' + fmtMoney(pp.debt_aud) + '</td>'
         + '<td>' + fmtMoney(pp.equity_aud) + '</td>'
         + '<td>' + pp.lvr_pct.toFixed(2) + '%</td>'
@@ -2453,25 +2504,43 @@ _MODAL_SCRIPT = """
     document.getElementById('developer-detail-title').textContent =
       'PPA $' + pp.ppa_price_per_kwh.toFixed(4) + '/kWh  ·  ' + c.label;
 
-    // KPI tiles.
+    // KPI tiles — leading with management fees and capital structure,
+    // then returns, then customer view.
     function kpi(label, value, sub) {
       var subHtml = sub ? ('<div class="sub">' + sub + '</div>') : '';
       return '<div class="kpi"><div class="label">' + label + '</div>'
            + '<div class="value">' + value + '</div>' + subHtml + '</div>';
     }
     function pct(v) { return (v == null) ? '\\u2014' : Number(v).toFixed(2) + '%'; }
+    var ppaY1Cust = (pp.ppa_revenue_by_year && pp.ppa_revenue_by_year.length)
+      ? pp.ppa_revenue_by_year[0] : 0;
     document.getElementById('developer-detail-kpis').innerHTML = [
+      kpi('Development Mgt fee',
+          fmtMoney(pp.dev_fee_aud),
+          pp.dev_fee_pct_of_capex.toFixed(2) + '% of capex, year 0'),
+      kpi('Asset Mgt fee (Y1)',
+          fmtMoney(pp.amc_year1_aud),
+          pp.amc_pct_of_capex_per_year.toFixed(2) + '% p.a. of capex, CPI-escalated'),
       kpi('PPA price', '$' + pp.ppa_price_per_kwh.toFixed(4) + '/kWh'),
       kpi('Equity IRR', pct(pp.equity_irr_pct), 'post-fee, pre-tax'),
-      kpi('Investor IRR', pct(pp.investor_project_irr_pct), 'pre-debt'),
-      kpi('Y1 customer savings', fmtMoney(pp.year1_customer_savings_aud), 'net of PPA cost'),
+      kpi('Developer Project IRR', pct(pp.investor_project_irr_pct), 'post-fee, pre-debt'),
+      kpi('Y1 PPA paid by customer', fmtMoney(ppaY1Cust),
+          'price × renewable kWh supplied to load'),
+      kpi('Y1 customer net savings', fmtMoney(pp.year1_customer_savings_aud),
+          'grid savings − PPA cost'),
       kpi('Equity required', fmtMoney(pp.equity_aud), 'capex − debt + dev fee'),
       kpi('Debt required', fmtMoney(pp.debt_aud), 'LVR ' + pp.lvr_pct.toFixed(1) + '%'),
     ].join('');
 
     // Bar charts.
+    // PPA payments by customer (year 0 is capex year, no PPA — show as 0).
+    var ppaChartSeries = [0].concat(pp.ppa_revenue_by_year);
+    drawCashflowBars('developer-ppa-chart', ppaChartSeries, {
+      title: 'Annual PPA payments by customer',
+      posColor: '#1e3a8a', negColor: '#b91c1c',
+    });
     drawCashflowBars('developer-investor-chart', pp.investor_project_cashflows, {
-      title: 'Investor project cashflow (post-fees, pre-debt)',
+      title: 'Developer Project cashflow (post-fees, pre-debt)',
       posColor: '#0f766e', negColor: '#b91c1c',
     });
     // Debt is "negative" from the borrower's perspective each year of the tenor.
@@ -2486,9 +2555,16 @@ _MODAL_SCRIPT = """
     });
 
     // Tables.
+    var ppaTbl = _cashflowTable([
+      {label: 'PPA payments paid by customer', values: ppaChartSeries},
+    ]);
+    var ppaDom = document.getElementById('developer-ppa-table');
+    ppaDom.tHead.innerHTML = ppaTbl.head;
+    ppaDom.tBodies[0].innerHTML = ppaTbl.body;
+
     var invTbl = _cashflowTable([
-      {label: 'Investor project CF', values: pp.investor_project_cashflows},
-      {label: 'PPA revenue', values: [0].concat(pp.ppa_revenue_by_year)},
+      {label: 'Developer Project CF', values: pp.investor_project_cashflows},
+      {label: 'PPA revenue (customer payments)', values: [0].concat(pp.ppa_revenue_by_year)},
       {label: 'AMC', values: [0].concat(pp.amc_by_year.map(function (v) { return -v; }))},
       {label: 'Sinking fund (contribution −, balance)', values: [0].concat(pp.sinking_fund_balance_by_year)},
       {label: 'Replacement shortfall', values: [0].concat(pp.replacement_shortfall_by_year.map(function (v) { return -v; }))},
@@ -2511,7 +2587,7 @@ _MODAL_SCRIPT = """
 
     var eqTbl = _cashflowTable([
       {label: 'Equity CF', values: pp.equity_cashflows},
-      {label: 'Investor project CF', values: pp.investor_project_cashflows},
+      {label: 'Developer Project CF', values: pp.investor_project_cashflows},
       {label: 'Debt service', values: pp.debt_service_cashflows.map(function (v) { return -v; })},
     ]);
     var eqDom = document.getElementById('developer-equity-table');
@@ -3393,10 +3469,31 @@ def _render_html(
         f"<h2>Best configuration</h2>{kpis}"
         f"<h2>All configurations</h2>"
         f"<p class='note'>NPV is calculated over a {project_life}-year project life at a "
-        f"<b>{dr_label} real discount rate</b>. Default sort is by <b>IRR</b> "
+        f"<b>{dr_label} real discount rate</b>. Default sort is by <b>Self-funded IRR</b> "
         f"(highest first); click any column header to re-sort — useful columns include "
         f"<b>NPV</b>, <b>Renewable %</b>, <b>Absorption %</b>, and <b>Payback</b>. "
-        f"Click a row or any <b>View</b> button to open the per-year cashflow drill-down.</p>"
+        f"Click a row or any <b>View</b> button to open the per-year cashflow drill-down. "
+        f"The <b>Dev. PPA min/max</b> and <b>Dev. feasible?</b> columns come from the "
+        f"stage-2 developer overlay (see the explanation immediately below).</p>"
+        f"<details class='note' style='margin:6px 0 14px; padding:8px 12px; "
+        f"background:#f8fafc; border-left:3px solid #1e3a8a;'>"
+        f"<summary style='cursor:pointer; font-weight:600;'>Two IRRs: Self-funded "
+        f"Project IRR (stage 1) vs Developer Project IRR (stage 2)</summary>"
+        f"<p style='margin:6px 0 0;'><b>Self-funded Project IRR</b> (the "
+        f"<code>Self-funded IRR</code> column above) is the return if the host customer "
+        f"funds the capex themselves and keeps every dollar of grid-cost savings. "
+        f"Cashflows are <code>savings − OPEX</code> over the project life.</p>"
+        f"<p style='margin:6px 0 0;'><b>Developer Project IRR</b> (shown in each config's "
+        f"PPA pricing overlay) is the return to a third-party developer who funds capex, "
+        f"charges a $/kWh PPA on renewable energy supplied to load, takes a development "
+        f"fee + annual asset-management fee, and replaces the battery from a sinking fund. "
+        f"It is post-fees, pre-debt, pre-tax. The <b>Equity IRR</b> inside the overlay "
+        f"is post-debt-service.</p>"
+        f"<p style='margin:6px 0 0;'>The two IRRs answer different questions: "
+        f"stage 1 = <i>is the system itself economic?</i>; "
+        f"stage 2 = <i>given it's economic, can a developer build it and earn an "
+        f"acceptable return while still leaving the customer with savings?</i></p>"
+        f"</details>"
         f"{rows_html}"
         f"{assumptions_html}"
         f"{footer}"
