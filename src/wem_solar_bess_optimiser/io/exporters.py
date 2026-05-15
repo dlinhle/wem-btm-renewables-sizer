@@ -1654,6 +1654,7 @@ _MODAL_HTML_TEMPLATE = """
     <div class='modal-body'>
       <p class='note' id='developer-modal-blurb'></p>
       <p class='note muted' id='developer-modal-bracket'></p>
+      <div id='developer-modal-fees' style='margin:6px 0 14px;'></div>
       <details class='note' style='margin:6px 0 14px;'>
         <summary style='cursor:pointer; font-weight:600;'>What's the difference between this IRR and the stage-1 IRR?</summary>
         <p style='margin:6px 0 0;'>
@@ -2383,6 +2384,7 @@ _MODAL_SCRIPT = """
     var c = data.configs[cfgId];
     if (!c || !c.developer || !c.developer.feasible) return;
     var d = c.developer;
+    var pp0 = d.price_points[0] || {};
     document.getElementById('developer-modal-title').textContent =
       'PPA pricing sensitivity: ' + c.label;
     document.getElementById('developer-modal-blurb').textContent =
@@ -2395,6 +2397,27 @@ _MODAL_SCRIPT = """
       + (d.replacement_years.length
           ? ' &nbsp;·&nbsp; battery replacement years: ' + d.replacement_years.join(', ')
           : '');
+
+    // Fee + capital structure KPIs (invariant across PPA prices, so they
+    // belong here at the top of the overlay rather than inside each
+    // price-point detail).
+    function kpi(label, value, sub) {
+      var subHtml = sub ? ('<div class="sub">' + sub + '</div>') : '';
+      return '<div class="kpi"><div class="label">' + label + '</div>'
+           + '<div class="value">' + value + '</div>' + subHtml + '</div>';
+    }
+    document.getElementById('developer-modal-fees').innerHTML =
+      '<div class="kpi-grid">'
+      + kpi('Capex', fmtMoney(c.capex_aud), 'year-0 system cost')
+      + kpi('Development Mgt fee',
+            fmtMoney(pp0.dev_fee_aud),
+            (pp0.dev_fee_pct_of_capex || 0).toFixed(2) + '% of capex, year 0')
+      + kpi('Asset Mgt fee (Y1)',
+            fmtMoney(pp0.amc_year1_aud),
+            (pp0.amc_pct_of_capex_per_year || 0).toFixed(2) + '% p.a. of capex, CPI-escalated')
+      + kpi('Debt', fmtMoney(pp0.debt_aud), 'LVR ' + (pp0.lvr_pct || 0).toFixed(1) + '%')
+      + kpi('Equity', fmtMoney(pp0.equity_aud), 'capex − debt + dev fee')
+      + '</div>';
 
     var headers = [
       ['PPA $/kWh', 4], ['Equity IRR', 1], ['Y1 equity yield', 1],
