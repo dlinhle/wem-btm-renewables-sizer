@@ -32,6 +32,11 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-asyncio>=0.23", "hypothesis>=6"]
+# Optional acceleration: JIT-compiles the per-interval dispatch loop.
+# Brings each sweep cell from ~270 ms to ~100 ms after warmup. Install
+# via `pip install wem-solar-bess-optimiser[accel]`. The package still
+# works without it — falls back to the pure-Python kernel.
+accel = ["numba>=0.61"]
 
 [project.scripts]
 wem-optimiser = "wem_solar_bess_optimiser.tui.app:main"

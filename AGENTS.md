@@ -20,12 +20,13 @@ service.
 - **Stage 2 — developer overlay.** For every positive-NPV config, computes a
   PPA-price sensitivity assuming a third-party developer funds capex, charges
   $/kWh × renewable-supplied-to-load, takes a development fee + annual asset-
-  management fee, replaces the battery from a sinking fund, and raises debt.
-  Bracket: min PPA = lowest price achieving the equity-IRR floor (default
-  11%); max PPA = highest price where year-1 customer net savings ≥ 0.
-  Exposes **Developer Project IRR** (post-fee, pre-debt) and **Equity IRR**
-  (post-debt-service) for each price point. Configurable via the
-  `developer:` block in the cost-stack YAML.
+  management fee, replaces the battery from a sinking fund (contributions
+  spread **evenly across the years preceding each replacement** — nominal
+  AUD, no escalation), and raises debt. Bracket: min PPA = lowest price
+  achieving the equity-IRR floor (default 11%); max PPA = highest price where
+  year-1 customer net savings ≥ 0. Exposes **Developer Project IRR**
+  (post-fee, pre-debt) and **Equity IRR** (post-debt-service) for each price
+  point. Configurable via the `developer:` block in the cost-stack YAML.
 - Produces a bundle that includes:
   - `report.html` — interactive sortable table; **three** click-to-open modals
     per config (cashflow drill-down + cost breakdown vs baseline + developer
@@ -39,8 +40,13 @@ service.
     Equity_CF_by_PPA.
   - `assumptions.json/.md` — every input that drove the run.
   - `annual_summary.csv` includes stage-2 columns: `dev_ppa_min_per_kwh`,
-    `dev_ppa_max_per_kwh`, `dev_feasible`. `None`/empty when stage-1 NPV ≤ 0
-    or the developer block is disabled.
+    `dev_ppa_max_per_kwh`, `dev_feasible`, `dev_equity_irr_at_ppa_min_pct`
+    (the equity IRR achieved at the min-PPA price point). `None`/empty when
+    stage-1 NPV ≤ 0 or the developer block is disabled.
+  - `annual_summary.csv` also carries a `detail` column tagging each row's
+    evaluation depth: `"refined"` (full 20-year replay), `"rough"` (year-1
+    + analytical NPV proxy — when `--coarse-refine` is set, all but the
+    top-N NPV winners), or `"baseline"` (the no-system `s0_b0` reference).
 
 ## Preferred surface: `wem-sizer` (JSON CLI)
 
@@ -55,7 +61,7 @@ Pick the cheapest eligible non-residential tariff for a load.
 wem-sizer select-tariff --load <PATH> \
                         [--nmi <NMI>] \
                         [--voltage LV|HV] \
-                        [--power-factor 0.95] \
+                        [--power-factor 0.9] \
                         [--no-demand-tariffs]
 ```
 
@@ -128,6 +134,23 @@ explicit `--solar-kw-range`/`--bess-kwh-range` arguments. Useful when
 running many sites of different scales — cuts the typical 121-cell grid
 to ~12 cells for small commercial loads.
 
+**Two-stage rough → refine sweep (opt-in)** — `--coarse-refine`
+evaluates every fine-grid cell with a year-1 dispatch + analytical NPV
+proxy (cheap), then re-runs the top-N NPV winners with the full
+20-year replay. Knobs:
+
+- `--coarse-step-multiplier N` (default 4) — coarse step size relative
+  to fine step. Currently informational; the rough pass walks the full
+  fine grid.
+- `--refine-top-n N` (default 10) — how many NPV winners get the
+  precise replay.
+- `--refine-window-steps N` (default 1) — refine window radius around
+  each winner in coarse-step units.
+
+Each `SweepSummary.configs` row carries a `detail` tag (`"refined"` /
+`"rough"` / `"baseline"`) so agents can distinguish precise vs
+estimated NPV/IRR.
+
 Response shape (`SweepSummary`):
 
 ```json
@@ -166,6 +189,24 @@ wem-sizer batch [--name <BATCH>] \
 Per-project **auto-range is ON by default** in batch mode (each project's
 sweep grid is sized to its load's peak). Pass `--no-auto-range` to revert
 to the explicit `--solar-kw-range` / `--bess-kwh-range` values.
+
+`batch` also accepts `--coarse-refine` + the same refine-tuning flags as
+`size` — applied per-project independently.
+
+The cross-project `batch_summary.html` includes:
+
+- One card per project with a **baseline (s0_b0) row** and the top-3 by
+  NPV. Each row carries a compact "Grid import yr-1" cell — *baseline*
+  cost on the baseline row, *with-system residual* cost on top-3 rows
+  (the $ and $/kWh the customer would actually pay after the system is
+  installed).
+- A **developer-overlay viability** table sorted by year-1 renewable
+  share, with PPA range / equity-IRR range / customer-savings range /
+  fees compressed into compound columns so the table fits the page.
+- A collapsible **Common energy & capex assumptions** block listing
+  any `assumptions.json` fields that are identical across every
+  successful project — sources of project-specific vs batch-constant
+  variability at a glance.
 
 ### `wem-sizer anomaly-check`
 
@@ -223,8 +264,22 @@ if you need a JSON-shaped payload.
 - T-channels are apparent import (kVAh) — surfaced as `kVAh_import` directly when present; otherwise derived from `sqrt(E² + Q²)` per interval.
 - Any other suffix carrying > 0.5 MWh triggers a warning — review whether it represents site consumption.
 - Multi-NMI files require `--nmi <NMI>` (CLI) or `nmi=<NMI>` (API).
+- Malformed `400` (quality-event) rows where the end interval is earlier
+  than the start interval — `nemreader` rejects these and aborts the whole
+  file — are silently dropped before parsing. The line number of each
+  dropped row is logged at WARNING level. The 300-row interval data itself
+  is unaffected.
 - The NMI used + channels considered are surfaced in the report's Load
   assumptions card.
+
+### Optional acceleration: `pip install -e .[accel]`
+
+Installs **numba** as an optional dependency. The rule-based dispatch
+loop in `bess/dispatch_rule.py` is structured so its inner kernel is
+JIT-compiled when Numba is importable, otherwise the same arithmetic
+runs as pure Python. Typical per-sweep-cell wall time drops from
+~270 ms → ~100 ms after warmup. No code path changes; results are
+numerically identical (tested by `tests/unit/test_bess_rule_numba.py`).
 
 ### Cost-stack YAML
 
@@ -267,7 +322,7 @@ if you need a JSON-shaped payload.
 - BESS RTE: **92 %** round-trip (one-way η = √0.92 ≈ 0.959).
 - BESS SoC bounds: **10 % – 90 %** (80 % usable).
 - BESS degradation: **2 %/yr**.
-- Power factor: **0.95**. Override on the site / CLI flag.
+- Power factor: **0.9**. Override on the site / CLI flag.
 - Solar/BESS sweep step: **50 kW** / **50 kWh**.
 - Balance-of-system (BoS) fixed charge: **$20,000** — applied only when a
   non-trivial system is installed, so the no-renewables baseline NPV is $0.
@@ -309,6 +364,15 @@ price list).
   a 500 kVA peak uses tier-2 ($304/day) and only pays the demand rate above
   300 kVA. The current code uses the first matched tier — agents recommending
   sizing decisions near tier boundaries should call this out.
+- **IRCR shave caps at ~77 % of `BESS_kW × TDL × Total`** at default
+  duration. The rule-based dispatcher fair-shares discharge across the
+  four in-window 30-min slots (17:00, 17:30, 18:00, 18:30) so the *median*
+  of the top-12 cap-year peaks falls — but a default 2h-duration BESS
+  (`bess_c_rate = 0.5`, so `power_kW = 0.5 × energy_kWh`) is energy-bound:
+  usable AC = `0.8 × η × E_kWh` spread across 4 slots ≈ `0.77 × P_kW`
+  per slot. For full `P_kW × ratios` shave, lengthen duration via
+  `OptimiserConfig.bess_c_rate` (`0.25` → 4h). The `bess_c_rate` knob is
+  **API/YAML only — not exposed on the CLI yet.**
 - "Year-N savings declining" is **not** a safe assertion — YAML energy
   escalation (default 2.5 %/yr) often outpaces solar degradation (0.5 %/yr).
 - **Payback** uses real cashflow-stream crossover with interpolation. It will

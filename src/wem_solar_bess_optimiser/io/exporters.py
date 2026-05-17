@@ -964,11 +964,18 @@ def export_bundle(
     for cfg in sweep_result.configs:
         grid_mwh, renew_mwh, total_mwh = _energy_breakdown(cfg)
         load_kwh = total_mwh * 1000.0
+        grid_import_kwh_total = float(cfg.year1.grid_import_kwh.sum())
+        # Net-export sites (existing on-site generation in the NEM12) have
+        # negative load / negative grid_import. Dividing a non-zero $ cost
+        # by a near-zero or negative denominator explodes — surface as
+        # None so the CSV/HTML show "—" instead of a junk -1e14 value.
         avg_baseline = (
-            cfg.year1.baseline_cost_year1 / load_kwh if load_kwh > 0 else 0.0
+            cfg.year1.baseline_cost_year1 / load_kwh
+            if load_kwh > 1.0 else None
         )
         avg_with = (
-            cfg.year1.with_system_cost_year1 / max(cfg.year1.grid_import_kwh.sum(), 1e-9)
+            cfg.year1.with_system_cost_year1 / grid_import_kwh_total
+            if grid_import_kwh_total > 1.0 else None
         )
         gen_mwh, exp_mwh, absorbed_mwh, absorb_pct = _renewable_absorption(cfg)
         rows.append({
@@ -989,8 +996,12 @@ def export_bundle(
             "baseline_cost_year1_aud": round(cfg.year1.baseline_cost_year1, 0),
             "with_system_cost_year1_aud": round(cfg.year1.with_system_cost_year1, 0),
             "savings_year1_aud": round(cfg.year1.savings_year1, 0),
-            "avg_baseline_aud_per_kwh": round(avg_baseline, 4),
-            "avg_with_system_aud_per_kwh": round(avg_with, 4),
+            "avg_baseline_aud_per_kwh": (
+                round(avg_baseline, 4) if avg_baseline is not None else None
+            ),
+            "avg_with_system_aud_per_kwh": (
+                round(avg_with, 4) if avg_with is not None else None
+            ),
             "capex_aud": round(cfg.capex_aud, 0),
             "npv_aud": round(cfg.npv_aud, 0),
             "irr_pct": round((cfg.irr or 0) * 100, 2) if cfg.irr is not None else None,
@@ -1012,6 +1023,10 @@ def export_bundle(
             "dev_feasible": (
                 bool(cfg.developer.feasible) if cfg.developer is not None else None
             ),
+            # Detail level of the evaluation. "refined" = full 20-year
+            # replay (precise). "rough" = year-1 + NPV proxy (fast scan).
+            # "baseline" = the no-system reference cell.
+            "detail": getattr(cfg, "detail", "refined"),
         })
     summary = pd.DataFrame(rows)
     p_csv = out_dir / "annual_summary.csv"
@@ -1244,6 +1259,9 @@ _PRETTY_HEADER_NAMES = {
     "dev_ppa_min_per_kwh": "Dev. PPA min",
     "dev_ppa_max_per_kwh": "Dev. PPA max",
     "dev_feasible": "Dev. feasible?",
+    # Tells the reader whether this cell was scanned (rough) or fully
+    # evaluated (refined). Surfaced as a badge in HTML.
+    "detail": "Detail",
 }
 
 
@@ -1278,7 +1296,13 @@ def _fmt_summary_html(
             default_sort, ascending=False, kind="stable", na_position="last",
         )
 
-    columns = list(df.columns)
+    # PPA floor/ceiling live in the developer drill-down modal (full
+    # pricing sensitivity table per cell). Surfacing them in the main
+    # summary alongside ``dev_feasible`` is redundant — the viable cells
+    # would show the same numbers twice, and the non-viable cells just
+    # show "—". CSV still carries the columns for downstream tooling.
+    hidden = {"dev_ppa_min_per_kwh", "dev_ppa_max_per_kwh"}
+    columns = [c for c in df.columns if c not in hidden]
     head_cells = []
     for col in columns:
         label = _PRETTY_HEADER_NAMES.get(col, col)
@@ -1299,6 +1323,21 @@ def _fmt_summary_html(
         for col in columns:
             v = row[col]
             fmt = _NUMERIC_COL_FORMATTERS.get(col)
+            if col == "detail":
+                # Render the rough/refined/baseline tag as a colour-coded badge
+                # rather than raw text so the reader can scan the table for
+                # which numbers are precise vs estimated.
+                tag = str(v) if pd.notna(v) else "refined"
+                label = {
+                    "refined": "Full",
+                    "rough": "Quick",
+                    "baseline": "Baseline",
+                }.get(tag, tag)
+                cells.append(
+                    f"<td data-value='{tag}'><span class='detail-badge "
+                    f"detail-{tag}' title='{tag}'>{label}</span></td>"
+                )
+                continue
             if pd.isna(v):
                 # Solar absorption is undefined when there's no generation —
                 # call that out as N/A rather than a generic em-dash.
@@ -2960,6 +2999,15 @@ _HTML_STYLE = """
     --good: #047857;
     --bad: #b91c1c;
   }
+  .detail-badge {
+    display: inline-block;
+    font-size: 10px; font-weight: 600;
+    padding: 2px 7px; border-radius: 10px;
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .detail-refined { background: #dcfce7; color: #166534; }
+  .detail-rough   { background: #fef3c7; color: #92400e; }
+  .detail-baseline { background: #e0e7ff; color: #3730a3; }
   * { box-sizing: border-box; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
@@ -3648,6 +3696,18 @@ def _render_html(
         f"{absorbed_mwh:,.1f} MWh of {gen_mwh:,.1f} MWh generated"
         if absorb_pct is not None else "no solar in this config"
     )
+    # Baseline grid-import cost — project-level constant, surfaced so the
+    # reader can see what the no-system year actually costs alongside the
+    # sized-system savings.
+    baseline_total_kwh = total_mwh * 1000.0
+    avg_baseline_per_kwh = (
+        best.year1.baseline_cost_year1 / baseline_total_kwh
+        if baseline_total_kwh > 1.0 else None
+    )
+    baseline_pkwh_str = (
+        f"${avg_baseline_per_kwh:.4f}/kWh"
+        if avg_baseline_per_kwh is not None else "—"
+    )
     kpis = (
         f"<div class='kpi-grid'>"
         f"{_kpi('Solar PV', f'{best.year1.solar.dc_kw:,.0f} kW DC', f'{best.year1.solar.inverter_kw:,.0f} kW AC inverter')}"
@@ -3660,6 +3720,7 @@ def _render_html(
         f"{_kpi('IRCR capacity', f'{best.year1.ircr_capacity_mw:.3f} MW', 'AEMO Reserve Capacity allocation')}"
         f"{_kpi('WP network tariff', best.year1.tariff or '—', 'auto-selected cheapest eligible non-residential')}"
         f"{_kpi('Year-1 savings', f'${best.year1.savings_year1:,.0f}', f'baseline ${best.year1.baseline_cost_year1:,.0f}')}"
+        f"{_kpi('Baseline grid import cost (yr-1)', f'${best.year1.baseline_cost_year1:,.0f}', f'{baseline_pkwh_str} on {total_mwh:,.1f} MWh — no-system bill')}"
         f"</div>"
         f"<p class='note'><button class='drill-btn' type='button' "
         f"data-config='{best.year1.config_id}'>View full cashflow model -></button> "
@@ -3771,7 +3832,7 @@ def _render_pdf(
     assumptions: dict[str, Any] | None = None,
 ) -> None:
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import (
@@ -3790,16 +3851,22 @@ def _render_pdf(
         fontName="Helvetica-Bold", fontSize=12, spaceBefore=14, spaceAfter=6,
     )
     body = ParagraphStyle("body", parent=styles["BodyText"], fontSize=9, leading=12)
+    cell_body = ParagraphStyle(
+        "cell_body", parent=styles["BodyText"], fontSize=7.5, leading=9.5,
+    )
     muted = ParagraphStyle(
         "muted", parent=body, textColor=colors.HexColor("#64748b"), fontSize=8,
     )
 
+    # Landscape A4 = 297×210 mm. With 14mm margins → 269mm usable width,
+    # enough to fit the 8-column top-configs table at readable font size.
     doc = SimpleDocTemplate(
-        str(path), pagesize=A4,
-        leftMargin=18 * mm, rightMargin=18 * mm,
-        topMargin=18 * mm, bottomMargin=18 * mm,
+        str(path), pagesize=landscape(A4),
+        leftMargin=14 * mm, rightMargin=14 * mm,
+        topMargin=14 * mm, bottomMargin=14 * mm,
         title="WEM Solar+BESS report",
     )
+    page_w = landscape(A4)[0] - 28 * mm  # usable content width
     elements: list = []
 
     best = sweep_result.best_by_objective
@@ -3875,7 +3942,10 @@ def _render_pdf(
             else:
                 rendered.append("—")
         body_rows.append(rendered)
-    t2 = Table([head] + body_rows, repeatRows=1)
+    # Spread the 8 columns evenly across the landscape page so the table
+    # never overflows the right margin even on long-named tariffs.
+    t2_col_w = page_w / max(1, len(available))
+    t2 = Table([head] + body_rows, colWidths=[t2_col_w] * len(available), repeatRows=1)
     t2.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eff6ff")),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
@@ -3903,12 +3973,21 @@ def _render_pdf(
             payload = assumptions.get(key)
             if not payload:
                 continue
-            rows_a = [[str(k), _format_value(v)] for k, v in payload.items()]
+            # Wrap long values (paths, JSON blobs) in a Paragraph so they
+            # word-wrap inside the cell instead of running off the page.
+            rows_a = [
+                [Paragraph(str(k), cell_body), Paragraph(_format_value(v), cell_body)]
+                for k, v in payload.items()
+            ]
             if not rows_a:
                 continue
+            # Two-column layout: 35 % label / 65 % value, scaled to the
+            # usable landscape page width.
+            label_w = page_w * 0.35
+            value_w = page_w * 0.65
             block = [
                 Paragraph(f"<b>{title}</b>", body),
-                Table(rows_a, colWidths=[55 * mm, 105 * mm], style=TableStyle([
+                Table(rows_a, colWidths=[label_w, value_w], style=TableStyle([
                     ("BOX", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
                     ("INNERGRID", (0, 0), (-1, -1), 0.2, colors.HexColor("#e2e8f0")),
                     ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#eff6ff")),

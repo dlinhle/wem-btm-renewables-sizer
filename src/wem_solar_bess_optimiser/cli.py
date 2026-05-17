@@ -125,6 +125,10 @@ def _cmd_size(args: argparse.Namespace) -> int:
             coupling=args.coupling,
             workers=args.workers,
             auto_range=bool(getattr(args, "auto_range", False)),
+            coarse_refine=bool(getattr(args, "coarse_refine", False)),
+            coarse_step_multiplier=int(getattr(args, "coarse_step_multiplier", 4)),
+            refine_top_n=int(getattr(args, "refine_top_n", 10)),
+            refine_window_steps=int(getattr(args, "refine_window_steps", 1)),
             progress=progress_cb,
         )
         _emit(summary)
@@ -250,6 +254,27 @@ def _build_parser() -> argparse.ArgumentParser:
              "profile (solar max ≈ peak demand, bess max ≈ peak × 2h, "
              "step 50). Overrides the explicit range arguments.",
     )
+    pz.add_argument(
+        "--coarse-refine", action="store_true",
+        help="Two-stage sweep: a coarse first pass (step × --coarse-step-multiplier) "
+             "then a fine refine pass only around the top --refine-top-n NPV-positive "
+             "coarse cells. Cuts cell count by ~40-60%% on typical batches; risk is "
+             "missing an optimum in a flat NPV valley between coarse points.",
+    )
+    pz.add_argument(
+        "--coarse-step-multiplier", type=int, default=4,
+        help="Coarse-step multiplier when --coarse-refine is set (default 4 — i.e. "
+             "coarse step is 4× the fine step).",
+    )
+    pz.add_argument(
+        "--refine-top-n", type=int, default=10,
+        help="Number of NPV-positive coarse winners to refine around (default 10).",
+    )
+    pz.add_argument(
+        "--refine-window-steps", type=int, default=1,
+        help="Refine window radius in coarse-step units around each winner "
+             "(default 1 — explores ±1 coarse step at fine resolution).",
+    )
     pz.set_defaults(func=_cmd_size)
 
     pa = sub.add_parser("anomaly-check", help="run plausibility checks on the full pipeline")
@@ -292,6 +317,15 @@ def _build_parser() -> argparse.ArgumentParser:
              "grid per-site to peak demand × 2h BESS, which keeps each "
              "project's sweep tight.",
     )
+    pb.add_argument(
+        "--coarse-refine", action="store_true",
+        help="Per-project two-stage sweep: coarse first pass, then refine the "
+             "top --refine-top-n NPV-positive cells at fine resolution. "
+             "Same trade-offs as the `size` subcommand's --coarse-refine flag.",
+    )
+    pb.add_argument("--coarse-step-multiplier", type=int, default=4)
+    pb.add_argument("--refine-top-n", type=int, default=10)
+    pb.add_argument("--refine-window-steps", type=int, default=1)
     pb.set_defaults(func=_cmd_batch)
 
     return ap
@@ -316,6 +350,10 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             include_rt5_rt6=not args.exclude_rt5_rt6,
             workers=args.workers,
             auto_range=not bool(getattr(args, "no_auto_range", False)),
+            coarse_refine=bool(getattr(args, "coarse_refine", False)),
+            coarse_step_multiplier=int(getattr(args, "coarse_step_multiplier", 4)),
+            refine_top_n=int(getattr(args, "refine_top_n", 10)),
+            refine_window_steps=int(getattr(args, "refine_window_steps", 1)),
             progress=lambda stage, msg: print(f"[{stage}] {msg}", file=sys.stderr, flush=True),
         )
     except Exception as exc:  # noqa: BLE001

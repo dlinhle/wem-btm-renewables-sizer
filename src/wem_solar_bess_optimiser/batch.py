@@ -115,6 +115,28 @@ class ProjectResult:
     dev_best_ppa_min_per_kwh: Optional[float] = None
     dev_best_ppa_max_per_kwh: Optional[float] = None
     dev_best_equity_irr_at_ppa_min_pct: Optional[float] = None
+    dev_best_equity_irr_at_ppa_max_pct: Optional[float] = None
+    dev_best_customer_savings_at_ppa_min_aud: Optional[float] = None
+    dev_best_customer_savings_at_ppa_max_aud: Optional[float] = None
+    dev_best_greenpower_premium_year1_aud: Optional[float] = None
+    # Size + developer fees of the dev-viable config picked for the
+    # batch summary's developer-overlay table. "Best" is the dev-feasible
+    # config with the highest year-1 renewable share — that's the lens
+    # the user reviews developer-funded scenarios under.
+    dev_best_solar_kw: Optional[float] = None
+    dev_best_bess_kwh: Optional[float] = None
+    dev_best_renewable_pct: Optional[float] = None
+    dev_best_dev_fee_aud: Optional[float] = None
+    dev_best_amc_year1_aud: Optional[float] = None
+    # Baseline (no-system) project-level constants — used to render the
+    # s0_b0 row inside per-project top-3 cards and the best-config KPI
+    # grid in the per-project report.
+    baseline_cost_year1_aud: Optional[float] = None
+    avg_baseline_aud_per_kwh: Optional[float] = None
+    # The s0_b0 flattened summary, prepended to per-project top-3 cards
+    # so reviewers see what a no-system year looks like beside the sized
+    # configurations.
+    baseline_row: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -142,12 +164,30 @@ def run_batch(
     include_rt5_rt6: bool = True,
     workers: int = 1,
     auto_range: bool = True,
+    coarse_refine: bool = False,
+    coarse_step_multiplier: int = 4,
+    refine_top_n: int = 10,
+    refine_window_steps: int = 1,
     progress=lambda *a, **kw: None,
 ) -> BatchResult:
     """Run the sizing pipeline over every project subfolder in ``batch_inputs``.
 
     ``progress`` is a callback receiving ``(stage, message)`` strings — wire it
     to a TUI log or `print` for interactive feedback.
+
+    ``coarse_refine`` / ``coarse_step_multiplier`` / ``refine_top_n`` /
+    ``refine_window_steps`` are forwarded per-project to
+    :func:`~wem_solar_bess_optimiser.api.run_sizing_sweep` and turn on the
+    two-stage rough → refine sweep. See that function's docstring and
+    :class:`~wem_solar_bess_optimiser.domain.types.OptimiserConfig` for
+    the per-knob semantics. Off by default — opt-in for large grids.
+
+    The cross-project HTML/PDF summary's "developer-overlay viability"
+    table picks one config per project as the "best dev-feasible": the
+    dev-feasible cell with the **highest year-1 renewable share** (tie-
+    break: lowest PPA floor). That matches how reviewers actually rank
+    developer-funded opportunities — most renewable energy delivered to
+    the customer wins, then most pricing headroom for the developer.
     """
     started_at = _dt.datetime.now().isoformat(timespec="seconds")
     name = _sanitise_project_name(batch_name) if batch_name else _random_batch_name()
@@ -181,6 +221,10 @@ def run_batch(
                 load_path=load_path,
                 workers=workers,
                 auto_range=auto_range,
+                coarse_refine=coarse_refine,
+                coarse_step_multiplier=coarse_step_multiplier,
+                refine_top_n=refine_top_n,
+                refine_window_steps=refine_window_steps,
                 progress=progress,
             )
             sorted_configs = sorted(sw.configs, key=lambda c: -c.npv_aud)
@@ -192,16 +236,61 @@ def run_batch(
             # the dev_* fields flat (see api.ConfigSummary).
             positive_npv = [c for c in sw.configs if c.npv_aud > 0]
             feasible = [c for c in positive_npv if c.dev_feasible]
-            best_dev = min(
+            # Pick the dev-viable config with the highest year-1 renewable
+            # share — that's how reviewers actually rank developer-funded
+            # opportunities (more renewable = more of the customer's load
+            # served from the system). Tie-break by lowest PPA min so the
+            # developer keeps the most pricing headroom.
+            best_dev = max(
                 feasible,
-                key=lambda c: c.dev_ppa_min_per_kwh
-                if c.dev_ppa_min_per_kwh is not None else float("inf"),
+                key=lambda c: (
+                    c.renewable_pct_year1 if c.renewable_pct_year1 is not None else -1.0,
+                    -(c.dev_ppa_min_per_kwh or 0.0),
+                ),
                 default=None,
             )
             dev_best_min = best_dev.dev_ppa_min_per_kwh if best_dev is not None else None
             dev_best_max = best_dev.dev_ppa_max_per_kwh if best_dev is not None else None
-            dev_best_eq_irr = (
+            dev_best_eq_irr_min = (
                 best_dev.dev_equity_irr_at_ppa_min_pct if best_dev is not None else None
+            )
+            dev_best_eq_irr_max = (
+                best_dev.dev_equity_irr_at_ppa_max_pct if best_dev is not None else None
+            )
+            dev_best_cust_save_min = (
+                best_dev.dev_customer_savings_at_ppa_min_aud
+                if best_dev is not None else None
+            )
+            dev_best_cust_save_max = (
+                best_dev.dev_customer_savings_at_ppa_max_aud
+                if best_dev is not None else None
+            )
+            dev_best_greenpower = (
+                best_dev.dev_greenpower_premium_year1_aud
+                if best_dev is not None else None
+            )
+            dev_best_solar = best_dev.solar_dc_kw if best_dev is not None else None
+            dev_best_bess = best_dev.bess_kwh if best_dev is not None else None
+            dev_best_ren_pct = (
+                best_dev.renewable_pct_year1 if best_dev is not None else None
+            )
+            dev_best_dev_fee = best_dev.dev_fee_aud if best_dev is not None else None
+            dev_best_amc = best_dev.amc_year1_aud if best_dev is not None else None
+            # Baseline (s0_b0) row + per-project constants for the cards.
+            baseline_cfg = next(
+                (c for c in sw.configs if c.solar_dc_kw < 1 and c.bess_kwh < 1),
+                None,
+            )
+            baseline_row_dict = _config_summary(baseline_cfg) if baseline_cfg else {}
+            baseline_cost = (
+                float(baseline_cfg.baseline_cost_year1_aud)
+                if baseline_cfg is not None and baseline_cfg.baseline_cost_year1_aud is not None
+                else None
+            )
+            baseline_per_kwh = (
+                float(baseline_cfg.avg_baseline_aud_per_kwh)
+                if baseline_cfg is not None and baseline_cfg.avg_baseline_aud_per_kwh is not None
+                else None
             )
             results.append(ProjectResult(
                 name=proj_name,
@@ -221,7 +310,19 @@ def run_batch(
                 dev_total_positive_npv_configs=len(positive_npv),
                 dev_best_ppa_min_per_kwh=dev_best_min,
                 dev_best_ppa_max_per_kwh=dev_best_max,
-                dev_best_equity_irr_at_ppa_min_pct=dev_best_eq_irr,
+                dev_best_equity_irr_at_ppa_min_pct=dev_best_eq_irr_min,
+                dev_best_equity_irr_at_ppa_max_pct=dev_best_eq_irr_max,
+                dev_best_customer_savings_at_ppa_min_aud=dev_best_cust_save_min,
+                dev_best_customer_savings_at_ppa_max_aud=dev_best_cust_save_max,
+                dev_best_greenpower_premium_year1_aud=dev_best_greenpower,
+                dev_best_solar_kw=dev_best_solar,
+                dev_best_bess_kwh=dev_best_bess,
+                dev_best_renewable_pct=dev_best_ren_pct,
+                dev_best_dev_fee_aud=dev_best_dev_fee,
+                dev_best_amc_year1_aud=dev_best_amc,
+                baseline_cost_year1_aud=baseline_cost,
+                avg_baseline_aud_per_kwh=baseline_per_kwh,
+                baseline_row=baseline_row_dict,
             ))
             dev_msg = (
                 f", {len(feasible)}/{len(positive_npv)} configs developer-feasible"
@@ -283,6 +384,15 @@ def _config_summary(cfg) -> dict[str, Any]:
         "dev_feasible": cfg.dev_feasible,
         "dev_ppa_min_per_kwh": cfg.dev_ppa_min_per_kwh,
         "dev_ppa_max_per_kwh": cfg.dev_ppa_max_per_kwh,
+        "dev_customer_savings_at_ppa_min_aud": cfg.dev_customer_savings_at_ppa_min_aud,
+        "dev_customer_savings_at_ppa_max_aud": cfg.dev_customer_savings_at_ppa_max_aud,
+        "dev_greenpower_premium_year1_aud": cfg.dev_greenpower_premium_year1_aud,
+        "dev_fee_aud": cfg.dev_fee_aud,
+        "amc_year1_aud": cfg.amc_year1_aud,
+        "baseline_cost_year1_aud": cfg.baseline_cost_year1_aud,
+        "avg_baseline_aud_per_kwh": cfg.avg_baseline_aud_per_kwh,
+        "grid_import_cost_year1_aud": cfg.grid_import_cost_year1_aud,
+        "avg_grid_import_aud_per_kwh": cfg.avg_grid_import_aud_per_kwh,
     }
 
 
@@ -325,6 +435,11 @@ def _write_batch_index(batch: BatchResult) -> None:
 def _fmt_money(v: Any) -> str:
     if v is None or (isinstance(v, float) and (v != v)):
         return "—"
+    # Snap values within ±$0.50 to exactly $0 so floating-point dust on
+    # constructed-zero quantities (e.g. customer savings @ PPA max — zero
+    # by construction) doesn't render as "$-0".
+    if isinstance(v, (int, float)) and abs(v) < 0.5:
+        return "$0"
     return f"${v:,.0f}"
 
 
@@ -349,38 +464,114 @@ def _project_card_html(p: ProjectResult) -> str:
             f"</div>"
         )
     rel_dir = Path(p.output_dir.name)
-    top_rows = ""
+    # Column set deliberately tight so the table fits the card without
+    # horizontal scrolling. Each compound column (size, grid import, PPA
+    # range, customer-savings range) packs two related numbers into one
+    # cell so we stay around 12 columns instead of 16.
     headers = [
-        ("solar_dc_kw", "Solar (kW)"),
-        ("bess_kwh", "BESS (kWh)"),
-        ("tariff", "WP tariff"),
+        ("size", "Solar / BESS"),
+        ("tariff", "Tariff"),
         ("ircr_capacity_mw", "IRCR (MW)"),
+        ("renewable_pct_year1", "Renew %"),
         ("savings_year1_aud", "Savings yr-1"),
-        ("renewable_pct_year1", "Renewable %"),
+        ("grid_import_yr1", "Grid import yr-1"),
         ("capex_aud", "Capex"),
         ("npv_aud", "NPV"),
         ("irr_pct", "IRR"),
-        ("payback_years", "Payback (yr)"),
+        ("payback_years", "Payback"),
+        ("ppa_range", "PPA range"),
+        ("cust_savings_range", "Cust. savings range"),
     ]
+
+    def _ppa_range(cfg: dict[str, Any]) -> str:
+        lo, hi = cfg.get("dev_ppa_min_per_kwh"), cfg.get("dev_ppa_max_per_kwh")
+        if lo is None and hi is None:
+            return "—"
+        lo_s = f"${lo:.3f}" if lo is not None else "—"
+        hi_s = f"${hi:.3f}" if hi is not None else "—"
+        return f"{lo_s}<br>– {hi_s}"
+
+    def _savings_range(cfg: dict[str, Any]) -> str:
+        lo = cfg.get("dev_customer_savings_at_ppa_min_aud")
+        hi = cfg.get("dev_customer_savings_at_ppa_max_aud")
+        if lo is None and hi is None:
+            return "—"
+        # PPA min → customer keeps the most; PPA max → least. Render
+        # best → worst on two lines so the cell stays narrow.
+        return f"{_fmt_money(lo)}<br>– {_fmt_money(hi)}"
+
+    def _size_cell(cfg: dict[str, Any]) -> str:
+        s = cfg.get("solar_dc_kw")
+        b = cfg.get("bess_kwh")
+        return (
+            f"<td><span class='sz'>{_fmt_num(s, 0)} kW</span>"
+            f"<br><span class='sz'>{_fmt_num(b, 0)} kWh</span></td>"
+        )
+
+    def _grid_import_cell(cfg: dict[str, Any], use_baseline: bool) -> str:
+        """Two-line cell: $/yr-1 (top) + $/kWh (bottom). On baseline
+        rows we render the no-system bill; on sized-config rows we
+        render the residual bill the customer would actually pay
+        *after* the system is installed."""
+        if use_baseline:
+            total = cfg.get("baseline_cost_year1_aud")
+            per_kwh = cfg.get("avg_baseline_aud_per_kwh")
+        else:
+            total = cfg.get("grid_import_cost_year1_aud")
+            per_kwh = cfg.get("avg_grid_import_aud_per_kwh")
+        per_kwh_s = (
+            f"${per_kwh:.3f}/kWh" if isinstance(per_kwh, (int, float)) else "—"
+        )
+        return (
+            f"<td>{_fmt_money(total)}"
+            f"<br><span class='sub'>{per_kwh_s}</span></td>"
+        )
+
+    def _cell(key: str, cfg: dict[str, Any], *, is_baseline: bool = False) -> str:
+        if key == "size":
+            return _size_cell(cfg)
+        if key == "grid_import_yr1":
+            return _grid_import_cell(cfg, use_baseline=is_baseline)
+        if key == "ppa_range":
+            return f"<td>{_ppa_range(cfg)}</td>"
+        if key == "cust_savings_range":
+            return f"<td>{_savings_range(cfg)}</td>"
+        v = cfg.get(key)
+        if key == "tariff":
+            return f"<td>{v or '—'}</td>"
+        if key == "ircr_capacity_mw":
+            return f"<td>{_fmt_num(v, 3)}</td>"
+        if key in ("savings_year1_aud", "capex_aud", "npv_aud"):
+            return f"<td>{_fmt_money(v)}</td>"
+        if key in ("renewable_pct_year1", "irr_pct"):
+            return f"<td>{_fmt_pct(v)}</td>"
+        if key == "payback_years":
+            return f"<td>{_fmt_num(v, 1)}</td>"
+        return f"<td>{v if v is not None else '—'}</td>"
+
+    rows_html: list[str] = []
+    # Baseline (no-system) row first — same year-1 load, no system. We
+    # render the grid-import column (the only one with a meaningful
+    # value at zero sizing) and dash out the sizing-only columns.
+    if p.baseline_row:
+        cells = ["<td class='baseline-tag'>Baseline</td>"]
+        for key, _label in headers:
+            if key in ("tariff", "ircr_capacity_mw", "grid_import_yr1"):
+                cells.append(_cell(key, p.baseline_row, is_baseline=True))
+            elif key == "size":
+                cells.append(
+                    "<td><span class='sz'>0 kW</span><br>"
+                    "<span class='sz'>0 kWh</span></td>"
+                )
+            else:
+                cells.append("<td>—</td>")
+        rows_html.append("<tr class='baseline-row'>" + "".join(cells) + "</tr>")
     for rank, cfg in enumerate(p.top3, start=1):
         cells = [f"<td>#{rank}</td>"]
         for key, _label in headers:
-            v = cfg.get(key)
-            if key == "tariff":
-                cells.append(f"<td>{v or '—'}</td>")
-            elif key in ("solar_dc_kw", "bess_kwh"):
-                cells.append(f"<td>{_fmt_num(v, 0)}</td>")
-            elif key == "ircr_capacity_mw":
-                cells.append(f"<td>{_fmt_num(v, 3)}</td>")
-            elif key in ("savings_year1_aud", "capex_aud", "npv_aud"):
-                cells.append(f"<td>{_fmt_money(v)}</td>")
-            elif key in ("renewable_pct_year1", "irr_pct"):
-                cells.append(f"<td>{_fmt_pct(v)}</td>")
-            elif key == "payback_years":
-                cells.append(f"<td>{_fmt_num(v, 1)}</td>")
-            else:
-                cells.append(f"<td>{v}</td>")
-        top_rows += "<tr>" + "".join(cells) + "</tr>"
+            cells.append(_cell(key, cfg))
+        rows_html.append("<tr>" + "".join(cells) + "</tr>")
+    top_rows = "".join(rows_html)
     header_html = (
         "<thead><tr><th>Rank</th>"
         + "".join(f"<th>{lbl}</th>" for _, lbl in headers)
@@ -411,15 +602,57 @@ def _project_card_html(p: ProjectResult) -> str:
 
 _BATCH_STYLE = """
 <style>
+/* The batch summary's per-project + roll-up tables carry many narrow
+   columns. Widen the container and switch to a fixed table-layout so
+   columns share width evenly and the tables fit without horizontal
+   scrolling. Cells word-wrap inside their column. */
+body .container { max-width: 1600px; }
 .card.error { border-left-color: #b91c1c; }
 .batch-grid { display: grid; gap: 16px; grid-template-columns: 1fr; margin-top: 18px; }
 .batch-grid .card { background: #fff; border: 1px solid #e2e8f0; border-left: 4px solid #3b82f6;
-  border-radius: 8px; padding: 16px 20px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04); }
+  border-radius: 8px; padding: 16px 20px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  min-width: 0; overflow: hidden; }
 .batch-grid h3 { margin: 0 0 4px; color: #1e3a8a; font-size: 15px; }
 .batch-grid .note { color: #475569; margin: 4px 0; font-size: 12px; }
 .batch-grid .note.muted { color: #94a3b8; }
-.batch-grid table.summary th { cursor: default; }
-.batch-grid table.summary { width: 100%; margin-top: 8px; }
+.batch-grid table.summary,
+table.summary.dev-feasible {
+  width: 100%; margin-top: 8px; table-layout: fixed;
+  border-collapse: collapse; font-size: 11.5px;
+}
+.batch-grid table.summary th,
+table.summary.dev-feasible th {
+  cursor: default; font-size: 10.5px; padding: 6px 5px;
+  text-align: left; vertical-align: bottom;
+  color: #1e3a8a; background: #eff6ff;
+  border-bottom: 1px solid #cbd5e1;
+  word-wrap: break-word; overflow-wrap: break-word; white-space: normal;
+}
+.batch-grid table.summary td,
+table.summary.dev-feasible td {
+  padding: 5px 5px; vertical-align: top;
+  border-bottom: 1px solid #f1f5f9;
+  word-wrap: break-word; overflow-wrap: break-word;
+  font-variant-numeric: tabular-nums;
+}
+.batch-grid table.summary td .sz,
+table.summary.dev-feasible td .sz { font-weight: 600; color: #1e3a8a; }
+.batch-grid table.summary td .sub,
+table.summary.dev-feasible td .sub { color: #64748b; font-size: 10.5px; }
+.batch-grid tr.baseline-row { background: #f1f5f9; font-style: italic; color: #475569; }
+.batch-grid td.baseline-tag { font-weight: 600; font-style: normal;
+  color: #1e3a8a; letter-spacing: 0.02em; }
+details.common-assumptions { margin: 12px 0 6px; background: #f8fafc;
+  border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 14px; }
+details.common-assumptions > summary { cursor: pointer; font-weight: 600;
+  color: #1e3a8a; padding: 4px 0; }
+details.common-assumptions h4 { margin: 14px 0 4px; color: #1e3a8a; font-size: 13px; }
+details.common-assumptions table.kv { width: auto; max-width: 720px; }
+details.common-assumptions table.kv td { padding: 3px 10px; vertical-align: top; }
+details.common-assumptions table.kv td:first-child { font-family: ui-monospace, monospace;
+  color: #334155; }
+details.common-assumptions code { background: #eef2ff; padding: 1px 4px;
+  border-radius: 3px; font-size: 11px; color: #1e3a8a; }
 </style>
 """
 
@@ -446,6 +679,7 @@ def _write_batch_html(batch: BatchResult) -> None:
         f"</div>"
     )
     dev_table = _dev_feasible_table_html(dev_feasible_projects)
+    common_block = _common_assumptions_html(batch)
     html = (
         f"<!doctype html><html><head><meta charset='utf-8'>"
         f"<title>Batch summary — {batch.batch_name}</title>"
@@ -455,6 +689,7 @@ def _write_batch_html(batch: BatchResult) -> None:
         f"Started {batch.started_at} · Finished {batch.finished_at}</div></header>"
         f"<div class='container'>"
         f"<h2>Overview</h2>{summary_kpi}"
+        f"{common_block}"
         f"{dev_table}"
         f"<h2>Per-project top 3 configurations (sorted by NPV)</h2>"
         f"<div class='batch-grid'>{cards}</div>"
@@ -481,53 +716,198 @@ def _dev_feasible_table_html(projects: list[ProjectResult]) -> str:
             "equity-IRR target is too high for these sites or year-1 "
             "customer savings are too thin to support a PPA at all.</p>"
         )
+    # Sort by highest renewable share first — the "top" developer-funded
+    # project is the one that delivers the largest renewable penetration
+    # to the customer's load. Tie-break by lowest PPA min so the most
+    # competitive PPA floor wins.
     rows = sorted(
         projects,
         key=lambda p: (
+            -(p.dev_best_renewable_pct if p.dev_best_renewable_pct is not None else -1.0),
             p.dev_best_ppa_min_per_kwh
-            if p.dev_best_ppa_min_per_kwh is not None else float("inf")
+            if p.dev_best_ppa_min_per_kwh is not None else float("inf"),
         ),
     )
     body = ""
     for p in rows:
-        ppa_min = (
-            f"${p.dev_best_ppa_min_per_kwh:.4f}/kWh"
-            if p.dev_best_ppa_min_per_kwh is not None else "—"
+        ppa_range = "—"
+        if p.dev_best_ppa_min_per_kwh is not None or p.dev_best_ppa_max_per_kwh is not None:
+            lo_s = (
+                f"${p.dev_best_ppa_min_per_kwh:.3f}"
+                if p.dev_best_ppa_min_per_kwh is not None else "—"
+            )
+            hi_s = (
+                f"${p.dev_best_ppa_max_per_kwh:.3f}"
+                if p.dev_best_ppa_max_per_kwh is not None else "—"
+            )
+            ppa_range = f"{lo_s}<br>– {hi_s}"
+        eq_irr_range = "—"
+        if (
+            p.dev_best_equity_irr_at_ppa_min_pct is not None
+            or p.dev_best_equity_irr_at_ppa_max_pct is not None
+        ):
+            lo = (
+                f"{p.dev_best_equity_irr_at_ppa_min_pct:.1f}%"
+                if p.dev_best_equity_irr_at_ppa_min_pct is not None else "—"
+            )
+            hi = (
+                f"{p.dev_best_equity_irr_at_ppa_max_pct:.1f}%"
+                if p.dev_best_equity_irr_at_ppa_max_pct is not None else "—"
+            )
+            eq_irr_range = f"{lo}<br>– {hi}"
+        cust_save_range = "—"
+        if (
+            p.dev_best_customer_savings_at_ppa_min_aud is not None
+            or p.dev_best_customer_savings_at_ppa_max_aud is not None
+        ):
+            cust_save_range = (
+                f"{_fmt_money(p.dev_best_customer_savings_at_ppa_min_aud)}<br>"
+                f"– {_fmt_money(p.dev_best_customer_savings_at_ppa_max_aud)}"
+            )
+        ren_pct = (
+            f"{p.dev_best_renewable_pct:.1f}%"
+            if p.dev_best_renewable_pct is not None else "—"
         )
-        ppa_max = (
-            f"${p.dev_best_ppa_max_per_kwh:.4f}/kWh"
-            if p.dev_best_ppa_max_per_kwh is not None else "—"
+        size_cell = (
+            f"<span class='sz'>{_fmt_num(p.dev_best_solar_kw, 0)} kW</span><br>"
+            f"<span class='sz'>{_fmt_num(p.dev_best_bess_kwh, 0)} kWh</span>"
         )
-        eq_irr = (
-            f"{p.dev_best_equity_irr_at_ppa_min_pct:.1f}%"
-            if p.dev_best_equity_irr_at_ppa_min_pct is not None else "—"
+        fees_cell = (
+            f"{_fmt_money(p.dev_best_dev_fee_aud)}<br>"
+            f"<span class='sub'>+ {_fmt_money(p.dev_best_amc_year1_aud)}/yr</span>"
         )
         body += (
             f"<tr>"
             f"<td>{p.name}</td>"
             f"<td>{p.nmi or '—'}</td>"
             f"<td>{p.tariff or '—'}</td>"
+            f"<td>{ren_pct}</td>"
+            f"<td>{size_cell}</td>"
             f"<td>{_fmt_money(p.best_npv_aud)}</td>"
             f"<td>{p.dev_feasible_configs}/{p.dev_total_positive_npv_configs}</td>"
-            f"<td>{ppa_min}</td>"
-            f"<td>{ppa_max}</td>"
-            f"<td>{eq_irr}</td>"
+            f"<td>{ppa_range}</td>"
+            f"<td>{eq_irr_range}</td>"
+            f"<td>{cust_save_range}</td>"
+            f"<td>{_fmt_money(p.dev_best_greenpower_premium_year1_aud)}</td>"
+            f"<td>{fees_cell}</td>"
             f"</tr>"
         )
     return (
-        "<h2>Developer-overlay viability — projects with at least one viable PPA bracket</h2>"
-        "<p class='note'>Best developer bracket per project. <b>PPA min</b> is the "
-        "smallest $/kWh the developer can charge while still hitting the equity-IRR "
-        "floor; <b>PPA max</b> is the largest before year-1 customer savings go "
-        "negative; <b>Equity IRR at min</b> is the equity return at the floor "
-        "(i.e. exactly the IRR target by construction).</p>"
-        "<div class='table-scroll'><table class='summary'>"
+        "<h2>Developer-overlay viability — sorted by renewable share (highest first)</h2>"
+        "<p class='note'>One row per project: the dev-feasible config with the "
+        "<b>highest year-1 renewable share</b> (tie-break: cheapest PPA floor). "
+        "Compound columns show two numbers stacked — <b>PPA range</b> = min/max "
+        "$/kWh (floor = lowest the developer can charge while hitting the "
+        "equity-IRR floor; ceiling = highest before the customer's year-1 saving "
+        "goes negative); <b>Equity IRR range</b> = IRR at floor / ceiling; "
+        "<b>Customer savings</b> = year-1 $ the customer keeps at each end of "
+        "the PPA range; <b>Fees</b> = one-off year-0 dev mgmt fee + annual asset "
+        "mgmt fee (year-1, escalates with OPEX). <b>GreenPower premium</b> is the "
+        "renewable product uplift on all imports (constant across the PPA bracket).</p>"
+        "<table class='summary dev-feasible'>"
         "<thead><tr>"
-        "<th>Project</th><th>NMI</th><th>Best WP tariff</th><th>Best self-funded NPV</th>"
-        "<th>Feasible / +NPV configs</th>"
-        "<th>Best PPA min</th><th>Best PPA max</th><th>Equity IRR at min</th>"
+        "<th>Project</th><th>NMI</th><th>Tariff</th>"
+        "<th>Renew %</th><th>Solar / BESS</th>"
+        "<th>Best NPV</th>"
+        "<th>Viable / +NPV</th>"
+        "<th>PPA range</th>"
+        "<th>Equity IRR range</th>"
+        "<th>Customer savings</th>"
+        "<th>GreenPower yr-1</th>"
+        "<th>Fees (dev / amc)</th>"
         "</tr></thead>"
-        f"<tbody>{body}</tbody></table></div>"
+        f"<tbody>{body}</tbody></table>"
+    )
+
+
+def _common_assumptions_html(batch: BatchResult) -> str:
+    """Collapsible block of assumptions that are identical across all
+    successful projects in the batch. We compare each project's
+    ``assumptions.json`` field-by-field and only show values that match
+    everywhere — anything that varies per site (load file, NMI, tariff)
+    falls out automatically.
+
+    Focus is energy & capex inputs (finance, system, cost stack, tool)
+    since those are the per-batch knobs people typically want to verify
+    at a glance.
+    """
+    succ = [p for p in batch.projects if p.success]
+    if not succ:
+        return ""
+    docs: list[dict] = []
+    for p in succ:
+        fp = p.output_dir / "assumptions.json"
+        if not fp.exists():
+            continue
+        try:
+            docs.append(json.loads(fp.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError):
+            continue
+    if not docs:
+        return ""
+
+    # Sections to surface (in display order). Everything else (load,
+    # site, solar_profile) varies per project and lives in the
+    # per-project card / report.
+    sections = [
+        ("tool", "Tool / pricing-list version"),
+        ("finance", "Finance — capex, opex, discounting"),
+        ("system_assumptions", "System assumptions — solar & BESS"),
+        ("cost_stack_summary", "Cost stack — energy, IRCR, renewable product"),
+        ("optimiser", "Optimiser sweep"),
+    ]
+
+    def _common_keys(section: str) -> list[tuple[str, Any]]:
+        # A key is "common" iff present in every doc's section AND every
+        # value is equal (by repr — handles nested dicts/lists).
+        first = docs[0].get(section) or {}
+        if not isinstance(first, dict):
+            return []
+        out: list[tuple[str, Any]] = []
+        for k, v in first.items():
+            if not all(
+                isinstance(d.get(section), dict) and k in d[section]
+                and repr(d[section][k]) == repr(v)
+                for d in docs
+            ):
+                continue
+            out.append((k, v))
+        return out
+
+    def _fmt_value(v: Any) -> str:
+        if v is None:
+            return "—"
+        if isinstance(v, bool):
+            return "yes" if v else "no"
+        if isinstance(v, (int, float)):
+            return f"{v:,g}" if isinstance(v, float) else str(v)
+        if isinstance(v, (list, tuple, dict)):
+            return f"<code>{json.dumps(v, default=str)}</code>"
+        return str(v)
+
+    section_blocks: list[str] = []
+    for key, label in sections:
+        rows = _common_keys(key)
+        if not rows:
+            continue
+        items = "".join(
+            f"<tr><td>{k}</td><td>{_fmt_value(v)}</td></tr>" for k, v in rows
+        )
+        section_blocks.append(
+            f"<h4>{label}</h4>"
+            f"<table class='summary kv'><tbody>{items}</tbody></table>"
+        )
+    if not section_blocks:
+        return ""
+    return (
+        "<details class='common-assumptions'>"
+        "<summary>Common energy & capex assumptions "
+        f"(shared by all {len(docs)} project(s))</summary>"
+        "<p class='note muted'>Fields with identical values across every "
+        "successful project's <code>assumptions.json</code>. Per-site "
+        "values (load file, NMI, tariff) are in each project's report.</p>"
+        + "".join(section_blocks)
+        + "</details>"
     )
 
 

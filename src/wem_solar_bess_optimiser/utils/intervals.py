@@ -1,6 +1,7 @@
 """30-min alignment and FY/CY/Cap-year resolution helpers. SPEC §5A.1."""
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from ..domain.types import CapYearRateSeries, CYRateSeries, FYRateSeries
@@ -52,12 +53,22 @@ def resolve_rate(series: FYRateSeries | CYRateSeries | CapYearRateSeries, key: i
 
 
 def fy_end_series(index: pd.DatetimeIndex) -> pd.Series:
-    return pd.Series([fy_end_for(t) for t in index], index=index, dtype="int64")
+    # Profile showed the old list-comprehension iterated the DatetimeIndex
+    # element-by-element via Python — ~590k pandas timestamp __iter__ calls
+    # per sweep cell because compute_cost_stack calls this helper from many
+    # places. Vectorise on the underlying month/year ndarrays.
+    months = index.month.to_numpy()
+    years = index.year.to_numpy()
+    out = np.where(months >= 7, years + 1, years).astype(np.int64)
+    return pd.Series(out, index=index, dtype="int64")
 
 
 def cy_series(index: pd.DatetimeIndex) -> pd.Series:
-    return pd.Series([cy_for(t) for t in index], index=index, dtype="int64")
+    return pd.Series(index.year.to_numpy().astype(np.int64), index=index, dtype="int64")
 
 
 def cap_year_end_series(index: pd.DatetimeIndex) -> pd.Series:
-    return pd.Series([cap_year_end_for(t) for t in index], index=index, dtype="int64")
+    months = index.month.to_numpy()
+    years = index.year.to_numpy()
+    out = np.where(months >= 10, years + 1, years).astype(np.int64)
+    return pd.Series(out, index=index, dtype="int64")

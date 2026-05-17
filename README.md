@@ -39,7 +39,11 @@ point; AI agents should also read [`AGENTS.md`](AGENTS.md).
   `cost-stack`, `size`, `batch`, `anomaly-check`.
 - **NEM12 input** (any of `.dat`, `.nem12`, or `.csv` extension — content is
   sniffed). E-channels sum into consumption; B-channels subtract; Q-channels
-  surface as reactive. NMI provenance carried through into the report.
+  surface as reactive import (kVArh); K-channels as reactive export (*not*
+  controlled load); T-channels as apparent import (kVAh) — derived from
+  `√(E² + Q²)` when no T-channel is present. Malformed `400` quality-event
+  rows are auto-skipped (logged) so a single bad row doesn't reject the file.
+  NMI provenance carried through into the report.
 - **Auto-selects the cheapest non-residential Western Power tariff** the load
   is eligible for, from a curated pool of **RT2, RT5-RT8, RT14, RT34-RT37**.
   Eligibility envelope: RT2 / RT5 / RT14 max 1500 kVA; RT6 max 1500 kVA HV;
@@ -54,18 +58,32 @@ point; AI agents should also read [`AGENTS.md`](AGENTS.md).
   default per-project auto-suggestion infer the sweep grid from the load
   profile (solar max ≈ peak demand kW, BESS max ≈ peak × 2h, step 50). On a
   typical small commercial site this cuts ~121 cells to ~12, ~10× speed-up.
+- **Rough → refine sweep** (`--coarse-refine`, opt-in) — evaluates every
+  fine-grid cell with a year-1 + analytical NPV proxy, then re-runs only
+  the top-`--refine-top-n` NPV winners with the full 20-year replay.
+  Roughly 30-50× per-cell speedup on the rough pass; precise NPV/IRR
+  retained for the winners. Each output row carries a `detail` tag
+  (`refined` / `rough` / `baseline`) so reviewers can see which numbers
+  are precise vs estimated.
+- **Optional Numba acceleration** (`pip install -e .[accel]`) — JIT-
+  compiles the per-interval BESS dispatch kernel. Drops a typical sweep
+  cell from ~270 ms → ~100 ms after warmup. Pure-Python fallback when
+  Numba isn't installed; results are numerically identical.
 - **Outputs every run produces**:
   - Annual summary CSV (one row per sweep config) with `grid_import_mwh`,
     `renewable_supplied_mwh`, `solar_absorbed_mwh`, `solar_absorption_pct`,
     `ircr_capacity_mw`, NPV, **Self-funded IRR**, payback, plus stage-2
     columns `dev_ppa_min_per_kwh` / `dev_ppa_max_per_kwh` / `dev_feasible`.
   - Styled HTML report — **sortable table** (default Self-funded IRR
-    descending), pinned no-renewables baseline row, **three click-to-open
-    modals per config**:
+    descending), pinned no-renewables baseline row (the (0 kW, 0 kWh) cell —
+    short-circuits to honest zeros for savings / NPV / IRR / payback rather
+    than the phantom-system artefact from clamping zero capacity), **three
+    click-to-open modals per config**:
     - **View** — year-by-year cashflow table, average-day profile,
       load-duration curve, stacked 30-min interval chart per month with hover
-      tooltip. From inside this modal, **View PPA pricing sensitivity
-      (developer overlay)** opens stage 2.
+      tooltip, plus a **30-min BESS dispatch chart** (charge / discharge bars
+      and SoC line for the same month). From inside this modal, **View PPA
+      pricing sensitivity (developer overlay)** opens stage 2.
     - **Cost** — year-1 cost-stack breakdown by component ($ and $/kWh) for
       scenario vs no-renewables baseline, plus an alternative-tariffs table
       flagging eligible/ineligible WP tariffs.
@@ -83,6 +101,20 @@ point; AI agents should also read [`AGENTS.md`](AGENTS.md).
 - **Batch mode**: drop one project subfolder per load into `batch_inputs/`,
   hit `B` in the optimiser TUI (or `wem-sizer batch`), and every project
   runs end-to-end with a cross-project top-3 summary HTML + PDF at the root.
+  The summary's per-project card shows a **baseline row + top-3 by NPV**
+  with a compact "Grid import yr-1" cell (baseline cost on the baseline
+  row, with-system residual on the top-3 rows), and a separate
+  **developer-overlay viability** table sorted by year-1 renewable share
+  with PPA / equity-IRR / customer-savings ranges packed into compound
+  columns so everything fits without horizontal scrolling. A collapsible
+  **Common energy & capex assumptions** block surfaces any
+  `assumptions.json` field that is identical across every successful
+  project in the batch.
+- **`scripts/compare_batches.py`** — diff two `batch_outputs/<batch>/`
+  runs cell-by-cell: flags configs present in one batch only, NPV/IRR
+  sign flips, relative deltas above a threshold, and per-cell sanity
+  violations in the new run (IRCR-with-BESS > baseline IRCR, renewable
+  % out of [0, 100], savings > baseline cost, payback < 0, etc.).
 - **90+ unit tests + integration test** against a synthetic 500 MWh factory
   load.
 
@@ -93,8 +125,12 @@ point; AI agents should also read [`AGENTS.md`](AGENTS.md).
 Python ≥ 3.11. From a fresh venv:
 
 ```bash
-pip install -e .[test]
+pip install -e .[test]            # run tests
+pip install -e .[test,accel]      # + optional Numba JIT for the BESS dispatch loop
 ```
+
+The `accel` extra installs Numba. The dispatch kernel auto-falls-back to pure
+Python when Numba isn't present — install only when sweep wall-time matters.
 
 The Western Power 2025-26 price list is vendored under
 `src/wem_solar_bess_optimiser/data/price_lists/2025-26/`. Future-year refreshes:
@@ -127,7 +163,7 @@ solar_base_data/         vendored Helioscope CSVs by azimuth — 36 subfolders n
 ```bash
 wem-cost-stack inputs/my_load.csv
 # or with options:
-wem-cost-stack my_load.csv --tariff auto --voltage LV --pf 0.95 --no-demand-tariffs
+wem-cost-stack my_load.csv --tariff auto --voltage LV --pf 0.9 --no-demand-tariffs
 ```
 
 Leave `--tariff` as `auto` (the default) to auto-select the cheapest eligible
@@ -168,6 +204,11 @@ wem-sizer cost-stack    --load inputs/load.csv --no-demand-tariffs
 wem-sizer size          --load inputs/load.csv \
                         --auto-range \
                         --project-life-years 20 \
+                        --output-dir outputs/my-run
+# Rough → refine sweep (faster on large grids):
+wem-sizer size          --load inputs/load.csv \
+                        --auto-range --coarse-refine \
+                        --refine-top-n 10 \
                         --output-dir outputs/my-run
 # Explicit sweep grid:
 wem-sizer size          --load inputs/load.csv \
@@ -303,6 +344,13 @@ CI can gate on its exit code (= number of FAILs).
 
 - **IRCR window-proxy** is the default (no AEMO CSV fetch). Switch to
   `actual_12_peak` in the cost-stack YAML when you have the data.
+- **IRCR shave caps at ~77 % of `BESS_kW × ratios`** at default 2-hour
+  BESS duration (`bess_c_rate = 0.5`). The fair-share dispatch splits
+  usable energy evenly across the four in-window 30-min slots; energy
+  budget = `0.8 × η × E_kWh` ≈ `0.77 × P_kW` per slot. For closer to
+  full `P_kW × ratios` shave, lengthen duration via
+  `OptimiserConfig.bess_c_rate` (`0.25` → 4h). Currently API/YAML only —
+  not exposed on the CLI yet.
 - **`fy_end` for tariff selection**: the latest interval's FY is used, then the
   selector falls back to the latest vendored FY if that doesn't have a price
   list — so cost calc doesn't silently collapse to the fallback tariff.

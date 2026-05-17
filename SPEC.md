@@ -135,7 +135,7 @@ class SiteStandingData(BaseModel):
     cmd_kVA: Optional[float] = None       # RT7/RT8 only
     dlf: float = 1.05                     # default if unknown
     tlf: float = 1.00                     # default if unknown
-    assumed_power_factor: float = 0.95
+    assumed_power_factor: float = 0.9
 
 class LoadProfile(BaseModel):
     # 30-min DatetimeIndex (tz-naive, AWST). columns: kWh, optional kVArh_import / kVArh_export / kVAh_import / kVAh_export.

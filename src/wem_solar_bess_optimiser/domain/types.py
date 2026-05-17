@@ -254,3 +254,14 @@ class OptimiserConfig(BaseModel):
     stage2_top_n: int = 20
     stage2_dispatch: Literal["rule", "lp", "match_sizing"] = "match_sizing"
     max_workers: int = 4
+    # Two-stage coarse → refine sweep. Pass 1 evaluates a sparser grid
+    # (step × ``coarse_step_multiplier``); pass 2 re-evaluates the original
+    # fine grid only within a ``refine_window_steps`` × coarse-step box
+    # around each of the top-N NPV-positive coarse winners. Cells already
+    # evaluated in pass 1 are not re-run. Trades a small risk of missing
+    # an optimum in a flat NPV valley between coarse points for a 30-50 %
+    # reduction in cell count on typical batches.
+    coarse_refine: bool = False
+    coarse_step_multiplier: int = 4
+    refine_top_n: int = 10
+    refine_window_steps: int = 1

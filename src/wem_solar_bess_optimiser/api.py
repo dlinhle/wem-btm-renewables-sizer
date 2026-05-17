@@ -178,12 +178,33 @@ class ConfigSummary:
     npv_aud: float
     irr_pct: Optional[float]
     payback_years: Optional[float]
+    # Baseline (no-system) totals — same for every cell within a project,
+    # surfaced on each row so the batch_summary can show the no-system bill
+    # alongside each sized configuration.
+    baseline_cost_year1_aud: Optional[float] = None
+    avg_baseline_aud_per_kwh: Optional[float] = None
+    # Scenario (with-system) grid-import bill — year-1 $ this cell would
+    # actually pay for residual grid imports, plus the residual $/kWh.
+    # Distinct from baseline_cost_year1_aud, which is the no-system bill.
+    # Surfaced so the batch summary's top-3 rows show what the customer
+    # pays *after* the sized system is in place.
+    grid_import_cost_year1_aud: Optional[float] = None
+    avg_grid_import_aud_per_kwh: Optional[float] = None
     # Stage-2 developer overlay roll-up — None when the config has
     # non-positive self-funded NPV or the developer config is disabled.
     dev_feasible: bool = False
     dev_ppa_min_per_kwh: Optional[float] = None
     dev_ppa_max_per_kwh: Optional[float] = None
     dev_equity_irr_at_ppa_min_pct: Optional[float] = None
+    dev_equity_irr_at_ppa_max_pct: Optional[float] = None
+    dev_customer_savings_at_ppa_min_aud: Optional[float] = None
+    dev_customer_savings_at_ppa_max_aud: Optional[float] = None
+    dev_greenpower_premium_year1_aud: Optional[float] = None
+    # Developer fees — Development Management is a one-off equity-funded
+    # year-0 fee; Annual Asset Management is the recurring fee (year 1
+    # value; escalates with opex_escalation_pct thereafter).
+    dev_fee_aud: Optional[float] = None
+    amc_year1_aud: Optional[float] = None
 
 
 @dataclass
@@ -270,6 +291,11 @@ def select_tariff(
 ) -> TariffSelectionResult:
     """Pick the cheapest non-residential network tariff the load qualifies for.
 
+    ``power_factor`` (default **0.9**) drives the kW → kVA conversion used by
+    every demand-billed candidate. Override only when the site's measured
+    power factor is known; the default matches WP's typical commercial
+    assumption after the Group C tariff audit.
+
     Set ``exclude_demand_tariffs=True`` to restrict to tariffs that do not bill
     metered or contract demand. Set ``include_rt5_rt6=False`` to exclude the
     RT5/RT6 metered demand tariffs — recommended when the load is forecast or
@@ -308,6 +334,9 @@ def compute_cost_stack(
 
     When ``tariff`` is ``None`` the cheapest eligible non-residential tariff
     is auto-selected (respecting ``exclude_demand_tariffs`` and ``include_rt5_rt6``).
+
+    ``power_factor`` (default **0.9**) feeds the kW → kVA conversion on
+    demand-billed tariffs. Override only when the site's measured pf is known.
     """
     site = SiteStandingData(
         tni="WMUR", voltage=voltage, assumed_power_factor=power_factor,
@@ -372,6 +401,10 @@ def run_sizing_sweep(
     coupling: Literal["AC", "DC"] = "AC",
     workers: int = 1,
     auto_range: bool = False,
+    coarse_refine: bool = False,
+    coarse_step_multiplier: int = 4,
+    refine_top_n: int = 10,
+    refine_window_steps: int = 1,
     progress=None,
 ) -> SweepSummary:
     """Run a sweep over ``(solar_kw, bess_kwh)`` and return JSON-friendly results.
@@ -381,6 +414,16 @@ def run_sizing_sweep(
     ``workers`` controls process-level parallelism over the sweep grid. ``1`` (default)
     runs serially; values > 1 use a ``ProcessPoolExecutor`` with that many workers.
     Each cell is independent, so wall-clock scales near-linearly up to physical cores.
+
+    ``coarse_refine`` toggles the two-stage rough → refine sweep. When true,
+    stage 1 evaluates every fine-grid cell with a year-1 dispatch + analytical
+    NPV proxy (``detail="rough"``); stage 2 re-runs only the top-N coarse
+    winners with the full 20-year replay (``detail="refined"``). The
+    returned ``SweepSummary.configs`` still covers the whole fine grid — each
+    row carries its ``detail`` tag so callers can see which numbers are
+    precise vs estimated. ``coarse_step_multiplier`` / ``refine_top_n`` /
+    ``refine_window_steps`` are tuning knobs documented on
+    :class:`~wem_solar_bess_optimiser.domain.types.OptimiserConfig`.
     """
     site = SiteStandingData(
         tni="WMUR", voltage=voltage, assumed_power_factor=power_factor,
@@ -461,6 +504,10 @@ def run_sizing_sweep(
         solar_kw_range=solar_kw_range,
         bess_kwh_range=bess_kwh_range,
         sizing_dispatch=sizing_dispatch,
+        coarse_refine=coarse_refine,
+        coarse_step_multiplier=coarse_step_multiplier,
+        refine_top_n=refine_top_n,
+        refine_window_steps=refine_window_steps,
     )
     fin = FinanceConfig(project_life_years=project_life_years)
     sweep = _run_sweep(
@@ -538,8 +585,63 @@ def _solar_extra(
 def _cfg_to_summary(cfg) -> ConfigSummary:
     dev = getattr(cfg, "developer", None)
     dev_eq_irr_at_min = None
+    dev_eq_irr_at_max = None
+    dev_cust_savings_min = None
+    dev_cust_savings_max = None
+    dev_greenpower_y1 = None
+    dev_fee = None
+    amc_y1 = None
     if dev is not None and dev.feasible and dev.price_points:
-        dev_eq_irr_at_min = dev.price_points[0].equity_irr_pct
+        # price_points is built with ppa_min as index 0 and ppa_max as -1.
+        pp_min = dev.price_points[0]
+        pp_max = dev.price_points[-1]
+        dev_eq_irr_at_min = pp_min.equity_irr_pct
+        dev_eq_irr_at_max = pp_max.equity_irr_pct
+        dev_cust_savings_min = pp_min.year1_customer_savings_aud
+        dev_cust_savings_max = pp_max.year1_customer_savings_aud
+        dev_greenpower_y1 = pp_min.year1_greenpower_aud
+        # Fees are constant across price points (depend on capex, not PPA),
+        # so reading from pp_min is fine.
+        dev_fee = pp_min.dev_fee_aud
+        amc_y1 = pp_min.amc_year1_aud
+    # Baseline grid-import cost is a project-level constant (doesn't vary
+    # by sizing) but we surface it on every cell so the batch summary can
+    # render it inline. avg $/kWh is the per-kWh cost of the no-system bill.
+    baseline_cost_y1 = float(cfg.year1.baseline_cost_year1)
+    load_kwh = float(cfg.year1.grid_import_kwh.index.size) * 0.0  # placeholder
+    # The real total load is grid_import + bess_charge - solar_ac - bess_discharge
+    # for the no-system case (== grid_import == load). Year1Result captures
+    # ircr_breakdown, but the load is also reconstructible from
+    # baseline_cost_year1 alone if we know total demand. Cheapest: use the
+    # baseline cost-stack total_load via summing grid_import on s0_b0 cells
+    # only. For non-baseline rows we still report the same numerator/denom
+    # because the load is identical across cells.
+    # Reconstruct the year-1 original load from the dispatch artefacts —
+    # matches replay._original_load_series, which inverts the
+    # apply_coupling_topology balance:
+    #   net = load + bess_charge - solar_ac - bess_discharge
+    #   grid_import - grid_export = net
+    # ⇒ load = grid_import - grid_export - bess_charge + solar_ac + bess_discharge
+    load_year1 = float(
+        cfg.year1.grid_import_kwh.sum()
+        - cfg.year1.grid_export_kwh.sum()
+        - cfg.year1.bess_charge_kwh.sum()
+        + cfg.year1.solar_ac_kwh.sum()
+        + cfg.year1.bess_discharge_kwh.sum()
+    )
+    avg_baseline = (
+        baseline_cost_y1 / load_year1 if load_year1 > 1.0 else None
+    )
+    # Scenario (with-system) grid-import bill — what the customer pays
+    # after the sized system is in place. Denominator is post-system grid
+    # import (not total load) because that's the energy the bill is
+    # struck on. Net-export cells where grid_import ≈ 0 surface as None
+    # rather than a divide-by-near-zero artefact.
+    grid_import_y1 = float(cfg.year1.grid_import_kwh.sum())
+    grid_import_cost_y1 = float(cfg.year1.with_system_cost_year1)
+    avg_grid_import = (
+        grid_import_cost_y1 / grid_import_y1 if grid_import_y1 > 1.0 else None
+    )
     return ConfigSummary(
         solar_dc_kw=cfg.year1.solar.dc_kw,
         bess_kwh=cfg.year1.bess.energy_kwh,
@@ -560,4 +662,14 @@ def _cfg_to_summary(cfg) -> ConfigSummary:
             dev.ppa_max_per_kwh if (dev is not None and dev.feasible) else None
         ),
         dev_equity_irr_at_ppa_min_pct=dev_eq_irr_at_min,
+        dev_equity_irr_at_ppa_max_pct=dev_eq_irr_at_max,
+        dev_customer_savings_at_ppa_min_aud=dev_cust_savings_min,
+        dev_customer_savings_at_ppa_max_aud=dev_cust_savings_max,
+        dev_greenpower_premium_year1_aud=dev_greenpower_y1,
+        dev_fee_aud=dev_fee,
+        amc_year1_aud=amc_y1,
+        baseline_cost_year1_aud=baseline_cost_y1,
+        avg_baseline_aud_per_kwh=avg_baseline,
+        grid_import_cost_year1_aud=grid_import_cost_y1,
+        avg_grid_import_aud_per_kwh=avg_grid_import,
     )

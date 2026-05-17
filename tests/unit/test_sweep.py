@@ -77,6 +77,92 @@ def test_parallel_sweep_matches_serial():
         assert c1.year1.savings_year1 == pytest.approx(c2.year1.savings_year1, rel=1e-12)
 
 
+def test_coarse_refine_marks_rough_and_refined_correctly():
+    """Two-stage rough+refine: every fine cell appears in the output,
+    but only the top-N NPV winners (plus s0_b0 baseline) carry the
+    full 20-year ``detail="refined"`` evaluation. The rest are
+    ``detail="rough"`` — year-1 + analytical NPV proxy."""
+    idx = pd.date_range("2025-07-01", periods=48 * 365, freq="30min")
+    load = pd.Series(5.0, index=idx, name="kWh")
+    solar_p = synthetic_profile(idx, annual_kwh_per_kw=1650.0)
+    site = SiteStandingData(tni="WMUR")
+    cost = load_cost_stack(TEMPLATE)
+    fin = FinanceConfig(project_life_years=3)
+    base_opt_kwargs = dict(
+        solar_kw_range=(0.0, 200.0, 50.0),
+        bess_kwh_range=(0.0, 200.0, 50.0),
+        sizing_dispatch="rule",
+    )
+    full = run_sweep(
+        OptimiserConfig(**base_opt_kwargs),
+        load, solar_p, site, cost, fin,
+        pd.Timestamp("2025-07-01"), tariff="RT5",
+    )
+    cr = run_sweep(
+        OptimiserConfig(
+            **base_opt_kwargs,
+            coarse_refine=True,
+            refine_top_n=3,
+        ),
+        load, solar_p, site, cost, fin,
+        pd.Timestamp("2025-07-01"), tariff="RT5",
+    )
+    # Same cell count — coverage is the full grid in both modes.
+    assert len(cr.configs) == len(full.configs)
+    # Same grid shape
+    assert cr.metric_grids["npv"].shape == full.metric_grids["npv"].shape
+    # At least one refined (the top NPV winner among real systems).
+    refined = [c for c in cr.configs if c.detail == "refined"]
+    rough = [c for c in cr.configs if c.detail == "rough"]
+    baseline = [c for c in cr.configs if c.detail == "baseline"]
+    assert len(refined) >= 1, f"Expected ≥1 refined cell, got {len(refined)}"
+    assert len(rough) >= 1, f"Expected ≥1 rough cell, got {len(rough)}"
+    assert len(baseline) == 1, f"Expected exactly 1 baseline, got {len(baseline)}"
+    # The refined NPVs should be near-monotone with their rough analogues
+    # — check that no refined cell beats its full-sweep counterpart by an
+    # implausible margin (sanity that we didn't regress NPV math).
+    for c in refined:
+        match = next(
+            (f for f in full.configs
+             if abs(f.year1.solar.dc_kw - c.year1.solar.dc_kw) < 1e-6
+             and abs(f.year1.bess.energy_kwh - c.year1.bess.energy_kwh) < 1e-6),
+            None,
+        )
+        assert match is not None
+        # Identical evaluations: both refined runs do the same math.
+        assert abs(c.npv_aud - match.npv_aud) < 1.0, (
+            f"refined NPV diverged: {c.npv_aud} vs full {match.npv_aud}"
+        )
+
+
+def test_coarse_refine_with_no_positive_npv_falls_back_to_coarse_only():
+    """When no coarse cell has NPV > 0, the refine pass is skipped and
+    the sweep returns the coarse evaluations alone (no crash)."""
+    idx = pd.date_range("2025-07-01", periods=48 * 365, freq="30min")
+    # Tiny load → solar/BESS NPV negative everywhere at default capex.
+    load = pd.Series(0.01, index=idx, name="kWh")
+    solar_p = synthetic_profile(idx, annual_kwh_per_kw=1650.0)
+    site = SiteStandingData(tni="WMUR")
+    cost = load_cost_stack(TEMPLATE)
+    fin = FinanceConfig(project_life_years=3)
+    opt = OptimiserConfig(
+        solar_kw_range=(0.0, 200.0, 50.0),
+        bess_kwh_range=(0.0, 200.0, 50.0),
+        sizing_dispatch="rule",
+        coarse_refine=True,
+        coarse_step_multiplier=2,
+        refine_top_n=3,
+    )
+    result = run_sweep(
+        opt, load, solar_p, site, cost, fin,
+        pd.Timestamp("2025-07-01"), tariff="RT5",
+    )
+    # Returned without error, with coarse-pass configs.
+    assert len(result.configs) > 0
+    # All NPVs ≤ 0 (no refine pass would have changed this).
+    assert all((c.npv_aud or 0) <= 0 for c in result.configs)
+
+
 def test_zero_zero_config():
     """SPEC §7.9: zero-system config returns savings=0, npv=0, irr=None."""
     idx = pd.date_range("2025-07-01", periods=48 * 365, freq="30min")

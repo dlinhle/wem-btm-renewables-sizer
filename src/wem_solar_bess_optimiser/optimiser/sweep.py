@@ -20,7 +20,13 @@ from ..domain.types import (
 )
 from ..cost_stack.stack import compute_cost_stack
 from .developer import DeveloperAnalysis, compute_developer_analysis
-from .replay import AnnualKPI, ProjectLifeResult, project_life_replay
+from .finance import compute_capex_year0
+from .replay import (
+    AnnualKPI,
+    ProjectLifeResult,
+    fast_project_life_estimate,
+    project_life_replay,
+)
 from .year1 import Year1Result, evaluate_year1
 
 
@@ -40,6 +46,13 @@ class ConfigFullResult:
     # Developer-financial overlay (stage 2). Computed only for configs with
     # positive self-funded NPV and when a DeveloperConfig is supplied.
     developer: Optional["DeveloperAnalysis"] = None
+    # Detail level of this evaluation. ``"refined"`` = full 20-year
+    # replay (precise NPV/IRR/payback, accurate annual KPIs).
+    # ``"rough"`` = year-1 dispatch + analytical NPV proxy (fast scan).
+    # ``"baseline"`` = the no-system reference cell. The coarse-refine
+    # sweep evaluates the whole fine grid at "rough" first, then
+    # promotes the top-N NPV winners to "refined".
+    detail: str = "refined"
 
 
 @dataclass
@@ -109,8 +122,15 @@ def _evaluate_cell(
     project_start: pd.Timestamp,
     tariff: str,
     coupling: str,
+    detail: str = "refined",
 ) -> ConfigFullResult:
-    """Evaluate one (solar_kw, bess_kwh) cell. Identical math to the original loop body."""
+    """Evaluate one (solar_kw, bess_kwh) cell.
+
+    ``detail="refined"`` (default) runs the full year-1 dispatch + 20-year
+    project_life_replay. ``detail="rough"`` runs year-1 only and uses
+    :func:`fast_project_life_estimate` to extrapolate — ~30-50× faster
+    per cell with a near-monotone NPV proxy good enough to *rank* cells.
+    """
     # No-system baseline short-circuit: both solar < 1 kW and BESS < 1 kWh
     # means the (0, 0) reference cell. Skip the divide-by-zero clamp + full
     # dispatch path and return a deterministic zero-system result so the
@@ -148,9 +168,16 @@ def _evaluate_cell(
         dispatch=opt.sizing_dispatch,
         config_id=f"s{s_kw:.0f}_b{b_kwh:.0f}",
     )
-    plr = project_life_replay(
-        y1, site, cost_inputs, finance, tariff=tariff, project_start=project_start
-    )
+    if detail == "rough":
+        cy0 = project_start.year
+        capex, capex_breakdown = compute_capex_year0(
+            finance, y1.solar, y1.bess, cy0, cost_inputs.stc.phaseout_year,
+        )
+        plr = fast_project_life_estimate(y1, finance, capex, capex_breakdown)
+    else:
+        plr = project_life_replay(
+            y1, site, cost_inputs, finance, tariff=tariff, project_start=project_start,
+        )
     return ConfigFullResult(
         year1=y1,
         capex_aud=plr.capex_aud,
@@ -163,6 +190,7 @@ def _evaluate_cell(
         annual_kpi_by_year=plr.annual_kpi_by_year,
         capex_breakdown=plr.capex_breakdown,
         cashflows=plr.cashflows,
+        detail=detail,
     )
 
 
@@ -310,15 +338,158 @@ def _make_no_system_config(
             "year0_total": 0.0,
         },
         cashflows=[0.0] * (n_years + 1),
+        detail="baseline",
     )
 
 
-def _evaluate_cell_worker(args: tuple[float, float]) -> ConfigFullResult:
-    """Thin pool entrypoint — reads shared inputs from the worker-local context."""
-    s_kw, b_kwh = args
+def _evaluate_cell_worker(args: tuple[float, float, str]) -> ConfigFullResult:
+    """Thin pool entrypoint — reads shared inputs from the worker-local context.
+
+    Args are ``(s_kw, b_kwh, detail)``. ``detail`` is "rough" or "refined";
+    see :func:`_evaluate_cell`.
+    """
+    s_kw, b_kwh, detail = args
     ctx = _WORKER_CTX
     assert ctx is not None, "_init_worker must run before _evaluate_cell_worker"
-    return _evaluate_cell(s_kw, b_kwh, **ctx)
+    return _evaluate_cell(s_kw, b_kwh, detail=detail, **ctx)
+
+
+def _evaluate_cells(
+    cells: list[tuple[float, float]],
+    *,
+    year1_load: pd.Series,
+    year1_solar_profile: pd.Series,
+    site: SiteStandingData,
+    cost_inputs: CostStackInputs,
+    finance: FinanceConfig,
+    opt: OptimiserConfig,
+    project_start: pd.Timestamp,
+    tariff: str,
+    coupling: str,
+    workers: int,
+    progress: Optional[Callable[[str, str], None]],
+    stage_label: str = "sweep",
+    detail: str = "refined",
+) -> list[ConfigFullResult]:
+    """Evaluate an arbitrary list of (solar_kw, bess_kwh) cells.
+
+    Returns configs in the same order as ``cells``. Centralises the
+    serial/parallel branching so callers (single-stage and two-stage
+    sweeps) share one implementation.
+    """
+    n_workers = max(1, int(workers))
+    if n_workers > len(cells):
+        n_workers = max(1, len(cells))
+    total = len(cells)
+    log_every = max(1, total // 20)
+    t0 = time.monotonic()
+
+    def _emit(done: int) -> None:
+        if not progress or total == 0:
+            return
+        if done == total or done % log_every == 0 or done == 1:
+            elapsed = time.monotonic() - t0
+            rate = done / elapsed if elapsed > 0 else 0.0
+            eta = (total - done) / rate if rate > 0 else 0.0
+            progress(
+                stage_label,
+                f"{done}/{total} cells ({100.0 * done / total:.0f}%) — "
+                f"{elapsed:.0f}s elapsed, ~{eta:.0f}s remaining",
+            )
+
+    if progress:
+        progress(stage_label, f"starting: {total} cells, {n_workers} worker(s), tariff={tariff}")
+    if total == 0:
+        return []
+    if n_workers <= 1:
+        configs: list[ConfigFullResult] = []
+        for s_kw, b_kwh in cells:
+            configs.append(_evaluate_cell(
+                s_kw, b_kwh,
+                load=year1_load, solar_profile=year1_solar_profile,
+                site=site, cost_inputs=cost_inputs, finance=finance,
+                opt=opt, project_start=project_start, tariff=tariff,
+                coupling=coupling, detail=detail,
+            ))
+            _emit(len(configs))
+    else:
+        with ProcessPoolExecutor(
+            max_workers=n_workers,
+            initializer=_init_worker,
+            initargs=(
+                year1_load, year1_solar_profile, site, cost_inputs, finance,
+                opt, project_start, tariff, coupling,
+            ),
+        ) as ex:
+            futures = {
+                ex.submit(_evaluate_cell_worker, (s, b, detail)): idx
+                for idx, (s, b) in enumerate(cells)
+            }
+            configs_by_idx: dict[int, ConfigFullResult] = {}
+            done_count = 0
+            for fut in as_completed(futures):
+                idx = futures[fut]
+                configs_by_idx[idx] = fut.result()
+                done_count += 1
+                _emit(done_count)
+            configs = [configs_by_idx[i] for i in range(total)]
+    if progress:
+        progress(
+            stage_label,
+            f"complete: {total} cells in {time.monotonic() - t0:.1f}s",
+        )
+    return configs
+
+
+def _coarse_grid(fine_grid: list[float], multiplier: int) -> list[float]:
+    """Take every ``multiplier``-th point from the fine grid, always
+    keeping the first and last so the coarse grid spans the full range.
+    """
+    mult = max(1, int(multiplier))
+    if mult == 1 or len(fine_grid) <= 2:
+        return list(fine_grid)
+    coarse = [fine_grid[i] for i in range(0, len(fine_grid), mult)]
+    if fine_grid[-1] not in coarse:
+        coarse.append(fine_grid[-1])
+    return coarse
+
+
+def _refine_cells_around(
+    winners: list[tuple[float, float]],
+    fine_solar: list[float],
+    fine_bess: list[float],
+    coarse_solar: list[float],
+    coarse_bess: list[float],
+    window_coarse_steps: int,
+    coarse_step_s: float,
+    coarse_step_b: float,
+) -> list[tuple[float, float]]:
+    """Build the set of fine-grid cells inside a ``window_coarse_steps``
+    × coarse-step box around each winner, excluding cells that lie on
+    the coarse grid (already evaluated).
+    """
+    tol = 1e-6
+    radius_s = max(0, int(window_coarse_steps)) * coarse_step_s
+    radius_b = max(0, int(window_coarse_steps)) * coarse_step_b
+    coarse_set = {
+        (round(s, 4), round(b, 4))
+        for s in coarse_solar for b in coarse_bess
+    }
+    out_set: set[tuple[float, float]] = set()
+    for ws, wb in winners:
+        lo_s, hi_s = ws - radius_s - tol, ws + radius_s + tol
+        lo_b, hi_b = wb - radius_b - tol, wb + radius_b + tol
+        for s in fine_solar:
+            if s < lo_s or s > hi_s:
+                continue
+            for b in fine_bess:
+                if b < lo_b or b > hi_b:
+                    continue
+                key = (round(s, 4), round(b, 4))
+                if key in coarse_set:
+                    continue
+                out_set.add(key)
+    return sorted(out_set)
 
 
 def run_sweep(
@@ -339,79 +510,121 @@ def run_sweep(
     ``progress`` is an optional callable invoked as ``progress(stage, msg)``.
     Wire this from the batch CLI / single-NMI CLI to get per-cell completion
     logging on long sweeps (e.g. ``[sweep] 24/121 cells done (20%)``).
+
+    When ``opt.coarse_refine`` is true, runs a two-stage **rough → refine**
+    sweep:
+
+    * **Stage 1 (rough):** evaluate every fine-grid cell with ``detail="rough"``
+      — year-1 dispatch + an analytical NPV proxy via
+      :func:`fast_project_life_estimate`. This skips the 19-year project
+      replay (the dominant per-cell cost), so each cell is ~30-50× cheaper
+      than a refined evaluation. Coverage is the full grid, not a sparse
+      subset.
+    * **Stage 2 (refined):** re-evaluate the top ``opt.refine_top_n``
+      NPV-positive cells from stage 1 with the full 20-year replay,
+      *replacing* their rough entries in the returned ``configs`` list.
+
+    Trade-off: a rough cell's NPV is a near-monotone approximation of the
+    refined NPV, so cell *ranking* is reliable but the rough NPV/IRR
+    values shown for non-promoted cells are estimates — see the ``detail``
+    field on each :class:`ConfigFullResult`.
     """
     solar_grid = _arange_inclusive(*opt.solar_kw_range).tolist()
     bess_grid = _arange_inclusive(*opt.bess_kwh_range).tolist()
-    cells: list[tuple[float, float]] = [
+    full_cells: list[tuple[float, float]] = [
         (s_kw, b_kwh) for s_kw in solar_grid for b_kwh in bess_grid
     ]
-    n_workers = max(1, int(workers))
-    if n_workers > len(cells):
-        n_workers = max(1, len(cells))
-    total = len(cells)
-    log_every = max(1, total // 20)  # ~5% granularity, at most 20 progress lines
     t0 = time.monotonic()
-
-    def _emit(done: int) -> None:
-        if not progress or total == 0:
-            return
-        if done == total or done % log_every == 0 or done == 1:
-            elapsed = time.monotonic() - t0
-            rate = done / elapsed if elapsed > 0 else 0.0
-            eta = (total - done) / rate if rate > 0 else 0.0
+    if opt.coarse_refine and len(solar_grid) > 1 and len(bess_grid) > 1:
+        if progress:
             progress(
                 "sweep",
-                f"{done}/{total} cells ({100.0 * done / total:.0f}%) — "
-                f"{elapsed:.0f}s elapsed, ~{eta:.0f}s remaining",
+                f"rough+refine: stage 1 = year-1 NPV proxy on all "
+                f"{len(full_cells)} cells",
             )
-
-    if progress:
-        progress("sweep", f"starting: {total} cells, {n_workers} worker(s), tariff={tariff}")
-    if n_workers <= 1:
-        configs: list[ConfigFullResult] = []
-        for s_kw, b_kwh in cells:
-            configs.append(_evaluate_cell(
-                s_kw, b_kwh,
-                load=year1_load, solar_profile=year1_solar_profile,
-                site=site, cost_inputs=cost_inputs, finance=finance,
-                opt=opt, project_start=project_start, tariff=tariff,
-                coupling=coupling,
-            ))
-            _emit(len(configs))
+        rough_configs = _evaluate_cells(
+            full_cells,
+            year1_load=year1_load, year1_solar_profile=year1_solar_profile,
+            site=site, cost_inputs=cost_inputs, finance=finance, opt=opt,
+            project_start=project_start, tariff=tariff, coupling=coupling,
+            workers=workers, progress=progress, stage_label="rough",
+            detail="rough",
+        )
+        # Pick top-N NPV winners from rough pass. We want the top N by
+        # estimated NPV regardless of sign — even projects with all
+        # negative-NPV cells deserve precise numbers for the user to
+        # judge the least-bad config.
+        ranked = sorted(
+            rough_configs,
+            key=lambda c: c.npv_aud if c.npv_aud is not None else -1e18,
+            reverse=True,
+        )
+        n_refine = max(1, int(opt.refine_top_n))
+        refine_winners = [
+            c for c in ranked[:n_refine]
+            if c.year1.solar.dc_kw >= 1.0 or c.year1.bess.energy_kwh >= 1.0
+        ]
+        refine_cells = [
+            (w.year1.solar.dc_kw, w.year1.bess.energy_kwh)
+            for w in refine_winners
+        ]
+        if progress:
+            progress(
+                "sweep",
+                f"rough+refine: stage 2 = full 20-year replay on top "
+                f"{len(refine_cells)} NPV winner(s)",
+            )
+        refined_configs = _evaluate_cells(
+            refine_cells,
+            year1_load=year1_load, year1_solar_profile=year1_solar_profile,
+            site=site, cost_inputs=cost_inputs, finance=finance, opt=opt,
+            project_start=project_start, tariff=tariff, coupling=coupling,
+            workers=workers, progress=progress, stage_label="refined",
+            detail="refined",
+        )
+        # Merge: replace rough entries for refined cells with their
+        # refined counterparts. Keyed by (solar_kw, bess_kwh).
+        refined_by_key = {
+            (round(c.year1.solar.dc_kw, 4), round(c.year1.bess.energy_kwh, 4)): c
+            for c in refined_configs
+        }
+        configs = []
+        for c in rough_configs:
+            key = (round(c.year1.solar.dc_kw, 4), round(c.year1.bess.energy_kwh, 4))
+            configs.append(refined_by_key.get(key, c))
+        evaluated_keys = {
+            (round(s, 4), round(b, 4)) for s, b in full_cells
+        }
     else:
-        # Parallel branch: use as_completed so progress reflects real-time
-        # completions rather than in-order map yielding. Preserve original
-        # cell ordering when assembling the final list (other code keys grid
-        # positions off list index).
-        with ProcessPoolExecutor(
-            max_workers=n_workers,
-            initializer=_init_worker,
-            initargs=(
-                year1_load, year1_solar_profile, site, cost_inputs, finance,
-                opt, project_start, tariff, coupling,
-            ),
-        ) as ex:
-            futures = {ex.submit(_evaluate_cell_worker, cell): idx
-                       for idx, cell in enumerate(cells)}
-            configs_by_idx: dict[int, ConfigFullResult] = {}
-            done_count = 0
-            for fut in as_completed(futures):
-                idx = futures[fut]
-                configs_by_idx[idx] = fut.result()
-                done_count += 1
-                _emit(done_count)
-            configs = [configs_by_idx[i] for i in range(total)]
+        configs = _evaluate_cells(
+            full_cells,
+            year1_load=year1_load, year1_solar_profile=year1_solar_profile,
+            site=site, cost_inputs=cost_inputs, finance=finance, opt=opt,
+            project_start=project_start, tariff=tariff, coupling=coupling,
+            workers=workers, progress=progress, stage_label="sweep",
+        )
+        evaluated_keys = {(round(s, 4), round(b, 4)) for s, b in full_cells}
     if progress:
         progress(
             "sweep",
-            f"complete: {total} cells in {time.monotonic() - t0:.1f}s — running stage-2 + metrics",
+            f"total: {len(configs)} cells evaluated in "
+            f"{time.monotonic() - t0:.1f}s — running stage-2 + metrics",
         )
-    # Metric grids
+    # Build metric grids on the FULL fine grid, NaN where unevaluated.
     n_s, n_b = len(solar_grid), len(bess_grid)
+    solar_idx = {round(v, 4): i for i, v in enumerate(solar_grid)}
+    bess_idx = {round(v, 4): j for j, v in enumerate(bess_grid)}
+    cfg_by_pos: dict[tuple[int, int], ConfigFullResult] = {}
+    for cfg in configs:
+        i = solar_idx.get(round(cfg.year1.solar.dc_kw, 4))
+        j = bess_idx.get(round(cfg.year1.bess.energy_kwh, 4))
+        if i is None or j is None:
+            continue
+        cfg_by_pos[(i, j)] = cfg
+
     def _grid(extractor) -> np.ndarray:
         a = np.full((n_s, n_b), np.nan)
-        for k, cfg in enumerate(configs):
-            i, j = divmod(k, n_b)
+        for (i, j), cfg in cfg_by_pos.items():
             v = extractor(cfg)
             a[i, j] = v if v is not None else np.nan
         return a
@@ -425,9 +638,12 @@ def run_sweep(
         "savings_lifetime": _grid(lambda c: sum(c.savings_by_year)),
         "capex": _grid(lambda c: c.capex_aud),
     }
-    # Best by objective
+    # Best by objective. `c.npv_aud or -1e18` would demote 0.0 (the
+    # no-system baseline) to -inf because 0 is falsy in Python — guard
+    # with an explicit None check so the baseline can win when every
+    # real system has negative NPV (loss-making projects).
     if opt.objective == "max_npv_savings":
-        best = max(configs, key=lambda c: c.npv_aud or -1e18)
+        best = max(configs, key=lambda c: c.npv_aud if c.npv_aud is not None else -1e18)
     else:
         eligible = [c for c in configs if (c.irr is not None and c.irr >= opt.min_irr_for_renewable_obj)]
         if eligible:

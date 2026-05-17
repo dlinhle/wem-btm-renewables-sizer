@@ -88,22 +88,27 @@ def build_calendar_map(
 
     # Expand to 30-min: for each target date, map each of its 48 intervals to the
     # same time-of-day on the source date.
+    #
+    # Vectorised: reindex by_date with each target timestamp's normalized
+    # date (broadcasts each daily row across its 48 intervals), then add
+    # the intraday offset to source_date to get source_timestamp. The
+    # previous element-by-element ``.loc`` loop was ~98 % of per-cell time
+    # in project_life_replay (19 future years × 17,520 intervals × 4 .loc
+    # lookups each = ~1.3 M pandas cell-accesses per cell).
     target_idx = pd.date_range(target_start, target_end - pd.Timedelta(minutes=30), freq="30min")
-    out_rows = []
-    for ts in target_idx:
-        tdate = ts.normalize()
-        sdate = by_date.loc[tdate, "source_date"]
-        sts = sdate + pd.Timedelta(hours=ts.hour, minutes=ts.minute)
-        out_rows.append(
-            {
-                "source_timestamp": sts,
-                "target_day_type": by_date.loc[tdate, "target_day_type"],
-                "source_day_type": by_date.loc[tdate, "source_day_type"],
-                "day_offset_days": by_date.loc[tdate, "day_offset_days"],
-                "is_exact_match": by_date.loc[tdate, "is_exact_match"],
-            }
-        )
-    out = pd.DataFrame(out_rows, index=target_idx)
+    target_dates = target_idx.normalize()
+    intraday_offset = target_idx - target_dates  # TimedeltaIndex
+    joined = by_date.reindex(target_dates)
+    out = pd.DataFrame(
+        {
+            "source_timestamp": joined["source_date"].to_numpy() + intraday_offset.to_numpy(),
+            "target_day_type": joined["target_day_type"].to_numpy(),
+            "source_day_type": joined["source_day_type"].to_numpy(),
+            "day_offset_days": joined["day_offset_days"].to_numpy(),
+            "is_exact_match": joined["is_exact_match"].to_numpy(),
+        },
+        index=target_idx,
+    )
     out.index.name = "target_timestamp"
     return out
 

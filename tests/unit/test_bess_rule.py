@@ -115,6 +115,38 @@ def test_ircr_reserve_protects_window_capacity():
     assert ircr_discharge >= morning_discharge - 1e-9
 
 
+def test_ircr_window_fair_shares_when_soc_constrained():
+    """When SoC can't sustain full-power discharge over the whole IRCR
+    window, the dispatcher must water-fill (split capacity evenly across
+    the remaining in-window slots) instead of front-loading. IRCR cost is
+    median(top-12) MW, so a flat post-dispatch import profile lowers the
+    median more than zeroing the first slots and leaving the last one at
+    full magnitude.
+    """
+    # 100 kWh / 200 kW BESS, deficit 100 kWh per IRCR slot. Initial SoC
+    # at 90 %, soc_min 10 %, so 80 % usable = 80 kWh DC. Full-power
+    # discharge over 4 slots would need 4 × 100/eta ≈ 417 kWh DC — way more
+    # than usable, so the cap binds.
+    load, solar = _hot_season_weekday_24h(100.0, 0.0)
+    price = pd.Series(0.05, index=load.index)
+    cfg = BESSConfig(
+        power_kw=200.0, energy_kwh=100.0, rte_one_way=0.92, initial_soc=0.9,
+    )
+    res = dispatch_rule(load, solar, cfg, marginal_price_per_kwh=price)
+    # IRCR window = 17:00-19:00 = slots 34..37.
+    in_window = res.discharge_kwh.iloc[34:38].to_numpy()
+    imports = res.grid_import_kwh.iloc[34:38].to_numpy()
+    # The four discharges should be ≈ equal (fair-share), not e.g.
+    # [100, 100, 0, 0].
+    spread = float(in_window.max() - in_window.min())
+    assert spread < 1e-3, f"in-window discharges not fair-shared: {in_window}"
+    # And the resulting imports should also be flat.
+    assert float(imports.max() - imports.min()) < 1e-3
+    # And the max import must be lower than what greedy would leave on
+    # the last slot (which would be ≈ 96 kWh under the old behaviour).
+    assert float(imports.max()) < 90.0
+
+
 def test_non_hot_season_no_preferential_window_treatment():
     """Outside Hot Season the IRCR window logic is inert: the 17:00-19:00
     band gets no boost and no reserve protection. The BESS drains
