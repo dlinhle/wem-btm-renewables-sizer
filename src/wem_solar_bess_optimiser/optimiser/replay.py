@@ -140,7 +140,22 @@ def project_life_replay(
     finance: FinanceConfig,
     tariff: str,
     project_start: pd.Timestamp,
+    baseline_tariff: str | None = None,
 ) -> ProjectLifeResult:
+    """Replay year-1 dispatch across the project life and roll up savings.
+
+    ``tariff`` is the **scenario** tariff — the one we cost the residual
+    grid_import under each year. Equals ``year1.tariff`` for a single-tariff
+    project; under per-cell tariff selection the caller passes the cell's
+    tariff here (the one picked on the year-1 residual).
+
+    ``baseline_tariff`` is the **baseline** tariff used to cost the no-system
+    load each year. Defaults to ``tariff`` (back-compat: one tariff for both
+    sides). Under per-cell tariff selection the caller passes the
+    project-wide baseline-optimal tariff here so the savings denominator
+    stays apples-to-apples across all sized cells.
+    """
+    base_tariff = baseline_tariff or tariff
     n_years = finance.project_life_years
     cy0 = project_start.year
     capex, capex_breakdown = compute_capex_year0(
@@ -149,7 +164,7 @@ def project_life_replay(
 
     # ---- Year-1 KPI (compute baseline + with-system for fidelity) ---------
     year1_original_load = _original_load_series(year1)
-    y1_baseline = compute_cost_stack(year1_original_load, site, cost_inputs, tariff=tariff)
+    y1_baseline = compute_cost_stack(year1_original_load, site, cost_inputs, tariff=base_tariff)
     annual_kpis: list[AnnualKPI] = [
         _kpi_for_year(
             year=1,
@@ -191,7 +206,7 @@ def project_life_replay(
         charge_y = charge_y * bess_fac
         disc_y = disc_y * bess_fac
         imp_y, exp_y = apply_coupling_topology(solar_y, charge_y, disc_y, load_y, year1.bess)
-        baseline_y = compute_cost_stack(load_y, site, cost_inputs, tariff=tariff)
+        baseline_y = compute_cost_stack(load_y, site, cost_inputs, tariff=base_tariff)
         with_y = compute_cost_stack(
             imp_y, site, cost_inputs, tariff=tariff, export_kwh_30min=exp_y
         )

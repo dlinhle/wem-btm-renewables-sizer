@@ -13,6 +13,17 @@ service.
 - **Auto-selects the cheapest eligible non-residential Western Power network
   tariff** for a load. Filters available: voltage, peak kVA band, annual MWh,
   exclude metered/contract-demand tariffs.
+- **Per-cell tariff re-selection** during a sweep (default ON; pass
+  `--no-per-cell-tariff` or `per_cell_tariff=False` to disable). Each
+  sized cell re-runs the cheapest-tariff picker on its **post-dispatch
+  residual** grid import and prices its with-system cost stack under
+  that tariff — captures the tariff-switch benefit when a sized system
+  flattens kVA enough to flip the customer off a demand tariff onto a
+  flat one. The no-system baseline is always costed under the
+  project-level tariff so the savings denominator stays apples-to-apples
+  across cells. The dispatcher itself is not re-run under the new
+  tariff (TOU shapes across tariffs are close enough that dispatch
+  decisions are stable); only the post-dispatch cost stack changes.
 - Runs a **(solar kW × BESS kWh) sweep** with rule-based or LP dispatch and a
   configurable-horizon (default 20 yr) project-life NPV/IRR/payback. Supports
   per-load **auto-range** (`--auto-range`) so the sweep grid scales to peak
@@ -124,9 +135,20 @@ wem-sizer size --load <PATH> \
                [--auto-range] \
                [--dispatch rule|lp] \
                [--tariff <CODE>] \
+               [--no-per-cell-tariff] \
                [--workers N] \
                [--output-dir outputs/<NAME>]
 ```
+
+`--no-per-cell-tariff` turns off the per-cell tariff re-selection that
+runs by default. With per-cell tariff on, each sized cell re-picks the
+cheapest eligible tariff on its post-dispatch residual `grid_import`
+and prices its with-system cost stack under that tariff (captures the
+tariff-switch benefit when a system flattens kVA off a demand tariff).
+The no-system baseline is always costed under the project-level
+tariff. Use `--no-per-cell-tariff` to lock every cell to one tariff
+(e.g. when comparing against an existing model that doesn't allow
+tariff switching).
 
 `--auto-range` derives the sweep grid from the load's peak demand
 (solar max ≈ peak, BESS max ≈ peak × 2h, step 50). It overrides the

@@ -94,6 +94,8 @@ def _init_worker(
     project_start: pd.Timestamp,
     tariff: str,
     coupling: str,
+    auto_pick_scenario_tariff: bool,
+    tariff_selection_kwargs: Optional[dict],
 ) -> None:
     global _WORKER_CTX
     _WORKER_CTX = {
@@ -106,6 +108,8 @@ def _init_worker(
         "project_start": project_start,
         "tariff": tariff,
         "coupling": coupling,
+        "auto_pick_scenario_tariff": auto_pick_scenario_tariff,
+        "tariff_selection_kwargs": tariff_selection_kwargs,
     }
 
 
@@ -123,6 +127,8 @@ def _evaluate_cell(
     tariff: str,
     coupling: str,
     detail: str = "refined",
+    auto_pick_scenario_tariff: bool = False,
+    tariff_selection_kwargs: Optional[dict] = None,
 ) -> ConfigFullResult:
     """Evaluate one (solar_kw, bess_kwh) cell.
 
@@ -167,6 +173,8 @@ def _evaluate_cell(
         site, cost_inputs, tariff=tariff,
         dispatch=opt.sizing_dispatch,
         config_id=f"s{s_kw:.0f}_b{b_kwh:.0f}",
+        auto_pick_scenario_tariff=auto_pick_scenario_tariff,
+        tariff_selection_kwargs=tariff_selection_kwargs,
     )
     if detail == "rough":
         cy0 = project_start.year
@@ -175,8 +183,13 @@ def _evaluate_cell(
         )
         plr = fast_project_life_estimate(y1, finance, capex, capex_breakdown)
     else:
+        # Baseline tariff = the project-level pick (the cheapest tariff for
+        # the raw load). Scenario tariff = whatever evaluate_year1 picked
+        # for this cell's residual (== baseline tariff when auto-pick is
+        # off or the cell's residual prefers the same tariff).
         plr = project_life_replay(
-            y1, site, cost_inputs, finance, tariff=tariff, project_start=project_start,
+            y1, site, cost_inputs, finance, tariff=y1.tariff,
+            project_start=project_start, baseline_tariff=tariff,
         )
     return ConfigFullResult(
         year1=y1,
@@ -370,6 +383,8 @@ def _evaluate_cells(
     progress: Optional[Callable[[str, str], None]],
     stage_label: str = "sweep",
     detail: str = "refined",
+    auto_pick_scenario_tariff: bool = False,
+    tariff_selection_kwargs: Optional[dict] = None,
 ) -> list[ConfigFullResult]:
     """Evaluate an arbitrary list of (solar_kw, bess_kwh) cells.
 
@@ -398,7 +413,12 @@ def _evaluate_cells(
             )
 
     if progress:
-        progress(stage_label, f"starting: {total} cells, {n_workers} worker(s), tariff={tariff}")
+        per_cell_note = " (per-cell tariff)" if auto_pick_scenario_tariff else ""
+        progress(
+            stage_label,
+            f"starting: {total} cells, {n_workers} worker(s), "
+            f"tariff={tariff}{per_cell_note}",
+        )
     if total == 0:
         return []
     if n_workers <= 1:
@@ -410,6 +430,8 @@ def _evaluate_cells(
                 site=site, cost_inputs=cost_inputs, finance=finance,
                 opt=opt, project_start=project_start, tariff=tariff,
                 coupling=coupling, detail=detail,
+                auto_pick_scenario_tariff=auto_pick_scenario_tariff,
+                tariff_selection_kwargs=tariff_selection_kwargs,
             ))
             _emit(len(configs))
     else:
@@ -419,6 +441,7 @@ def _evaluate_cells(
             initargs=(
                 year1_load, year1_solar_profile, site, cost_inputs, finance,
                 opt, project_start, tariff, coupling,
+                auto_pick_scenario_tariff, tariff_selection_kwargs,
             ),
         ) as ex:
             futures = {
@@ -504,6 +527,8 @@ def run_sweep(
     coupling: str = "AC",
     workers: int = 1,
     progress: Optional[Callable[[str, str], None]] = None,
+    auto_pick_scenario_tariff: bool = False,
+    tariff_selection_kwargs: Optional[dict] = None,
 ) -> SweepResult:
     """Run the (solar × BESS) sweep.
 
@@ -528,6 +553,16 @@ def run_sweep(
     refined NPV, so cell *ranking* is reliable but the rough NPV/IRR
     values shown for non-promoted cells are estimates — see the ``detail``
     field on each :class:`ConfigFullResult`.
+
+    ``auto_pick_scenario_tariff`` toggles per-cell tariff re-selection. When
+    True, each cell re-runs the cheapest-tariff picker on its post-dispatch
+    residual grid_import and prices its with-system cost stack under that
+    tariff — capturing the tariff-switch benefit that often appears when a
+    sized system flattens kVA enough to flip onto a cheaper tariff. The
+    ``tariff`` arg here is still the **baseline** (project-level) tariff,
+    used to price the no-system reference each year. See
+    :func:`~wem_solar_bess_optimiser.optimiser.year1.evaluate_year1` for the
+    full semantics.
     """
     solar_grid = _arange_inclusive(*opt.solar_kw_range).tolist()
     bess_grid = _arange_inclusive(*opt.bess_kwh_range).tolist()
@@ -549,6 +584,8 @@ def run_sweep(
             project_start=project_start, tariff=tariff, coupling=coupling,
             workers=workers, progress=progress, stage_label="rough",
             detail="rough",
+            auto_pick_scenario_tariff=auto_pick_scenario_tariff,
+            tariff_selection_kwargs=tariff_selection_kwargs,
         )
         # Pick top-N NPV winners from rough pass. We want the top N by
         # estimated NPV regardless of sign — even projects with all
@@ -581,6 +618,8 @@ def run_sweep(
             project_start=project_start, tariff=tariff, coupling=coupling,
             workers=workers, progress=progress, stage_label="refined",
             detail="refined",
+            auto_pick_scenario_tariff=auto_pick_scenario_tariff,
+            tariff_selection_kwargs=tariff_selection_kwargs,
         )
         # Merge: replace rough entries for refined cells with their
         # refined counterparts. Keyed by (solar_kw, bess_kwh).
@@ -602,6 +641,8 @@ def run_sweep(
             site=site, cost_inputs=cost_inputs, finance=finance, opt=opt,
             project_start=project_start, tariff=tariff, coupling=coupling,
             workers=workers, progress=progress, stage_label="sweep",
+            auto_pick_scenario_tariff=auto_pick_scenario_tariff,
+            tariff_selection_kwargs=tariff_selection_kwargs,
         )
         evaluated_keys = {(round(s, 4), round(b, 4)) for s, b in full_cells}
     if progress:

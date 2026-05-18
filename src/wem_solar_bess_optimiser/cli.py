@@ -129,6 +129,7 @@ def _cmd_size(args: argparse.Namespace) -> int:
             coarse_step_multiplier=int(getattr(args, "coarse_step_multiplier", 4)),
             refine_top_n=int(getattr(args, "refine_top_n", 10)),
             refine_window_steps=int(getattr(args, "refine_window_steps", 1)),
+            per_cell_tariff=not bool(getattr(args, "no_per_cell_tariff", False)),
             progress=progress_cb,
         )
         _emit(summary)
@@ -275,6 +276,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Refine window radius in coarse-step units around each winner "
              "(default 1 — explores ±1 coarse step at fine resolution).",
     )
+    pz.add_argument(
+        "--no-per-cell-tariff", action="store_true",
+        help="Disable per-cell tariff re-selection. By default each sized "
+             "cell re-picks the cheapest eligible tariff for its post-"
+             "dispatch residual grid_import (captures the tariff-switch "
+             "benefit when a system flattens kVA off a demand tariff). "
+             "Use this flag to lock every cell to the project-level "
+             "baseline-optimal tariff instead.",
+    )
     pz.set_defaults(func=_cmd_size)
 
     pa = sub.add_parser("anomaly-check", help="run plausibility checks on the full pipeline")
@@ -326,6 +336,13 @@ def _build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--coarse-step-multiplier", type=int, default=4)
     pb.add_argument("--refine-top-n", type=int, default=10)
     pb.add_argument("--refine-window-steps", type=int, default=1)
+    pb.add_argument(
+        "--no-per-cell-tariff", action="store_true",
+        help="Disable per-cell tariff re-selection across the batch. See "
+             "the `size` subcommand for full semantics. Per-cell tariff "
+             "is on by default — each sized cell re-picks its own cheapest "
+             "tariff on the residual grid_import.",
+    )
     pb.set_defaults(func=_cmd_batch)
 
     return ap
@@ -354,6 +371,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             coarse_step_multiplier=int(getattr(args, "coarse_step_multiplier", 4)),
             refine_top_n=int(getattr(args, "refine_top_n", 10)),
             refine_window_steps=int(getattr(args, "refine_window_steps", 1)),
+            per_cell_tariff=not bool(getattr(args, "no_per_cell_tariff", False)),
             progress=lambda stage, msg: print(f"[{stage}] {msg}", file=sys.stderr, flush=True),
         )
     except Exception as exc:  # noqa: BLE001

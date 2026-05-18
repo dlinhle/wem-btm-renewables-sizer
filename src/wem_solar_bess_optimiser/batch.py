@@ -168,6 +168,7 @@ def run_batch(
     coarse_step_multiplier: int = 4,
     refine_top_n: int = 10,
     refine_window_steps: int = 1,
+    per_cell_tariff: bool = True,
     progress=lambda *a, **kw: None,
 ) -> BatchResult:
     """Run the sizing pipeline over every project subfolder in ``batch_inputs``.
@@ -225,6 +226,7 @@ def run_batch(
                 coarse_step_multiplier=coarse_step_multiplier,
                 refine_top_n=refine_top_n,
                 refine_window_steps=refine_window_steps,
+                per_cell_tariff=per_cell_tariff,
                 progress=progress,
             )
             sorted_configs = sorted(sw.configs, key=lambda c: -c.npv_aud)

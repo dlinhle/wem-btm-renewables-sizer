@@ -4,13 +4,14 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from typing import Literal
+from typing import Literal, Optional
 
 import pandas as pd
 
 from ..bess.dispatch_lp import dispatch_lp
 from ..bess.dispatch_rule import dispatch_rule
 from ..cost_stack.stack import compute_cost_stack
+from ..cost_stack.tariff_selection import select_cheapest_tariff
 from ..domain.types import (
     BESSConfig,
     CostStackInputs,
@@ -70,12 +71,46 @@ def evaluate_year1(
     dispatch: Literal["rule", "lp"] = "rule",
     config_id: str = "cfg",
     pf: float = 0.9,
+    auto_pick_scenario_tariff: bool = False,
+    tariff_selection_kwargs: Optional[dict] = None,
 ) -> Year1Result:
+    """Evaluate a sized (solar, BESS) configuration over year 1.
+
+    ``tariff`` is the **baseline** tariff — used to cost the raw, no-system
+    load and to derive the per-interval marginal price the dispatcher sees.
+    It's typically the cheapest eligible non-residential tariff for the raw
+    load (set once per project up front).
+
+    ``auto_pick_scenario_tariff`` toggles per-cell tariff re-selection. When
+    True, after the BESS dispatch finishes we call
+    :func:`~wem_solar_bess_optimiser.cost_stack.tariff_selection.select_cheapest_tariff`
+    on the **residual** ``grid_import_kwh`` series and use the winner to
+    price the with-system cost stack. This captures the tariff-switch
+    benefit that often shows up when a system flattens kVA enough to flip
+    the customer off a demand tariff onto a flat tariff (or vice versa).
+
+    The dispatcher itself is **not** re-run under the new tariff — the
+    price signal it consumed (volumetric_total_aud / load) has roughly the
+    same TOU shape across tariffs, so the dispatch decisions are robust.
+    Only the post-dispatch costing changes.
+
+    ``tariff_selection_kwargs`` carries the eligibility envelope to the
+    re-selector so it matches the project-level pick:
+    ``exclude_demand_tariffs``, ``include_rt5_rt6``, ``fy_end``. If the
+    re-selector fails or finds no eligible tariff, we fall back to the
+    input ``tariff`` (degrading gracefully to the locked-tariff model).
+
+    Side-effect on the returned ``Year1Result``: ``tariff`` reflects the
+    **scenario** tariff actually used to price the with-system side
+    (which equals the baseline tariff when auto-pick is off, or for cells
+    whose residual selects the same tariff).
+    """
     t0 = time.perf_counter()
     # Solar AC, year 1 (no degradation)
     solar_ac = year_ac_output(year1_solar_profile, solar, year_index=0)
     solar_ac = solar_ac.reindex(year1_load.index, fill_value=0.0)
-    # Baseline (no solar, no BESS)
+    # Baseline (no solar, no BESS) — costed under the project-level baseline
+    # tariff. This is the no-system reference we measure savings against.
     baseline = compute_cost_stack(year1_load, site, cost_inputs, tariff=tariff)
     # Marginal price proxy for the dispatcher (per kWh) — use the per-interval volumetric
     # cost from the baseline; this is roughly what a smart battery would see.
@@ -93,12 +128,35 @@ def evaluate_year1(
         )
     else:
         d = dispatch_lp(year1_load, solar_ac, bess, marginal_price_per_kwh=price_per_kwh)
-    # With-system cost
+    # Pick the scenario tariff. With per-cell selection on we re-cost the
+    # residual import series under whichever eligible tariff prices it
+    # cheapest — the customer would switch onto that tariff post-install.
+    # The dispatcher already ran under the baseline-tariff price signal;
+    # we don't re-dispatch, since the TOU shape across tariffs is close
+    # enough that the dispatch decisions are stable.
+    scenario_tariff = tariff
+    if auto_pick_scenario_tariff and float(d.grid_import_kwh.sum()) > 1.0:
+        ts_kwargs = dict(tariff_selection_kwargs or {})
+        fy_end = ts_kwargs.pop("fy_end", None)
+        if fy_end is None:
+            fy_end = int(pd.Timestamp(year1_load.index[-1]).year)
+        try:
+            sel = select_cheapest_tariff(
+                d.grid_import_kwh, site, fy_end=fy_end, **ts_kwargs,
+            )
+            if sel.chosen:
+                scenario_tariff = sel.chosen
+        except Exception:  # noqa: BLE001
+            # Re-selection failed (e.g. price list missing for fy_end) —
+            # fall back to the baseline tariff and proceed.
+            scenario_tariff = tariff
+    # With-system cost — under the scenario tariff (= baseline tariff when
+    # auto-pick is off or no eligible alternative beat it).
     with_sys = compute_cost_stack(
         d.grid_import_kwh,
         site,
         cost_inputs,
-        tariff=tariff,
+        tariff=scenario_tariff,
         export_kwh_30min=d.grid_export_kwh,
     )
     savings = baseline.total_aud - with_sys.total_aud
@@ -183,7 +241,7 @@ def evaluate_year1(
         dispatch_strategy=dispatch,
         runtime_seconds=time.perf_counter() - t0,
         ircr_capacity_mw=ircr_mw,
-        tariff=tariff,
+        tariff=scenario_tariff,
         baseline_breakdown=baseline_breakdown,
         with_system_breakdown=with_system_breakdown,
         ircr_breakdown=ircr_meth,

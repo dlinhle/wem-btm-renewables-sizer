@@ -50,6 +50,14 @@ point; AI agents should also read [`AGENTS.md`](AGENTS.md).
   RT7 / RT8 min 1000 kVA HV (opt-in only); RT34-RT37 unbounded LV (pricing
   tiered by kVA). Supports `--no-demand-tariffs` to exclude metered- and
   contract-demand tariffs. Default fallback tariff: **RT36**.
+- **Per-cell tariff re-selection** (default ON; `--no-per-cell-tariff` to
+  disable). Every sized (solar, BESS) cell re-runs the cheapest-tariff
+  picker on its **post-dispatch residual** grid import and prices its
+  with-system cost stack under that tariff. This captures the
+  tariff-switch benefit that often shows up when a sized system flattens
+  kVA enough to flip the customer off a demand tariff onto a flat
+  tariff. The no-system baseline stays priced under the project-level
+  tariff so the savings denominator stays apples-to-apples across cells.
 - **20-year project life by default**, user-overridable.
 - **Rule-based + perfect-foresight LP** dispatch, compared on the same data
   with degeneracy guards on the LP (per-interval upper bound on grid import +

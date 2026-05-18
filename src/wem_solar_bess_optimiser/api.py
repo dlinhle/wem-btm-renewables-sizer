@@ -405,6 +405,7 @@ def run_sizing_sweep(
     coarse_step_multiplier: int = 4,
     refine_top_n: int = 10,
     refine_window_steps: int = 1,
+    per_cell_tariff: bool = True,
     progress=None,
 ) -> SweepSummary:
     """Run a sweep over ``(solar_kw, bess_kwh)`` and return JSON-friendly results.
@@ -424,6 +425,18 @@ def run_sizing_sweep(
     precise vs estimated. ``coarse_step_multiplier`` / ``refine_top_n`` /
     ``refine_window_steps`` are tuning knobs documented on
     :class:`~wem_solar_bess_optimiser.domain.types.OptimiserConfig`.
+
+    ``per_cell_tariff`` (default **True**) re-selects the cheapest eligible
+    non-residential tariff for **each** sized cell's residual grid_import,
+    rather than locking every cell to the tariff that was cheapest for the
+    raw, no-system load. Each scenario's with-system cost is then priced
+    under whichever tariff suits its dispatched profile best — capturing
+    the tariff-switch benefit that often shows up when a system flattens
+    kVA enough to flip the customer off a demand tariff onto a flat one.
+    The baseline (no-system) side is always priced under the original
+    project-level tariff so the savings denominator stays apples-to-apples.
+    Set False to revert to the locked-tariff model (one tariff for every
+    cell, baseline and with-system alike).
     """
     site = SiteStandingData(
         tni="WMUR", voltage=voltage, assumed_power_factor=power_factor,
@@ -510,12 +523,19 @@ def run_sizing_sweep(
         refine_window_steps=refine_window_steps,
     )
     fin = FinanceConfig(project_life_years=project_life_years)
+    ts_kwargs = {
+        "exclude_demand_tariffs": exclude_demand_tariffs,
+        "include_rt5_rt6": include_rt5_rt6,
+        "fy_end": fy_end_for(load.index[-1]),
+    }
     sweep = _run_sweep(
         opt, load, solar_prof, site, cost_inputs, fin,
         project_start=project_start, tariff=tariff,
         coupling=coupling,
         workers=workers,
         progress=progress,
+        auto_pick_scenario_tariff=per_cell_tariff,
+        tariff_selection_kwargs=ts_kwargs,
     )
     sweep.tariff_selection = sel
     configs = [_cfg_to_summary(c) for c in sweep.configs]
