@@ -140,12 +140,18 @@ pip install -e .[test,accel]      # + optional Numba JIT for the BESS dispatch l
 The `accel` extra installs Numba. The dispatch kernel auto-falls-back to pure
 Python when Numba isn't present — install only when sweep wall-time matters.
 
-The Western Power 2025-26 price list is vendored under
-`src/wem_solar_bess_optimiser/data/price_lists/2025-26/`. Future-year refreshes:
+The active Western Power price list is **2026-27**, vendored under
+`src/wem_solar_bess_optimiser/data/price_lists/2026-27/`. The prior **2025-26**
+list stays vendored alongside it for multi-year (20-year replay) runs, which
+reach it via the per-FY context manager. Future-year refreshes (the `--fy`
+selects the vendored directory; register the source URL in `XLSX_URL_BY_FY`):
 
 ```bash
-python -m wem_solar_bess_optimiser.data.price_refresh
+python -m wem_solar_bess_optimiser.data.price_refresh --fy 2026-27
 ```
+
+After vendoring a new FY, bump `ACTIVE_FY_PRICE_LIST` in
+`src/wem_solar_bess_optimiser/__init__.py` to make it the default.
 
 ---
 

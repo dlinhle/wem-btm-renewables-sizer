@@ -1,7 +1,7 @@
 """Pick the cheapest Western Power network tariff a load is eligible for.
 
 Only **non-residential** tariffs are considered. Eligibility uses the Western
-Power Price List 2025-26 reference-tariff descriptions, plus site context the
+Power Price List 2026-27 reference-tariff descriptions, plus site context the
 caller provides (TNI, voltage, annual MWh, peak kVA). Tariffs whose eligibility
 data the caller cannot supply are skipped — never silently chosen.
 
@@ -54,7 +54,7 @@ class TariffMeta:
     notes: str = ""
 
 
-# Reference: Western Power Price List 2025-26, §8 (Reference tariffs).
+# Reference: Western Power Price List 2026-27, §8 (Reference tariffs).
 # Eligibility envelopes below are the documented bands for the standard
 # anonymous-customer use of each reference tariff. They will not match every
 # exception in §9 of the upstream price list — flagged tariffs include notes.

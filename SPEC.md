@@ -1815,9 +1815,9 @@ This guards against silent extractor regressions caused by xlsx layout changes b
 
 ### 10A.5 Future FY years
 
-Generalise the directory structure to `data/price_lists/<YYYY-YY>/` and add a `WP_PRICE_LIST_FY` setting (default to current FY, computed as `2025-26` from `date.today()` for any date between 1 Jul 2025 and 30 Jun 2026). When the 2026/27 prices publish, the refresh procedure is: drop the xlsx in, re-run `price_refresh.py`, add the reconciliation fixtures, bump the default FY. No code changes needed.
+Generalise the directory structure to `data/price_lists/<YYYY-YY>/` and select the active FY via `ACTIVE_FY_PRICE_LIST` in `wem_solar_bess_optimiser/__init__.py`. The **2026/27** list has now been vendored and activated by exactly this procedure: register the source URL in `price_refresh.XLSX_URL_BY_FY`, run `python -m wem_solar_bess_optimiser.data.price_refresh --fy 2026-27`, add the reconciliation fixture, and bump `ACTIVE_FY_PRICE_LIST`. The prior FY directory stays vendored for multi-year runs.
 
-The TUI must surface the **active FY price list** prominently on the home screen and in every exported report ("Network charges per Western Power 2025/26 Price List, effective 1 July 2025") so users know which prices were applied to a saved analysis.
+The TUI must surface the **active FY price list** prominently on the home screen and in every exported report ("Network charges per Western Power 2026/27 Price List, effective 1 July 2026") so users know which prices were applied to a saved analysis.
 
 ### 10A.6 Acceptance criteria
 
@@ -1933,7 +1933,7 @@ These are starter values for the shipped YAML template (§5A.2) and for `domain/
 
 ## 15. Notes specifically for the implementing agent
 
-- **Active price list FY**: the tool runs on the **2025/26** Western Power Price List (effective 1 July 2025). All network calculations, all exports, and the TUI home screen must declare this. Do not regress to 24/25 by accident; the upstream repo ships 24/25 data and must be shadowed (§10A.3).
+- **Active price list FY**: the tool runs on the **2026/27** Western Power Price List (effective 1 July 2026). All network calculations, all exports, and the TUI home screen must declare this. The prior **2025/26** list stays vendored for multi-year replay (reachable via `use_price_list_fy`); do not regress the default by accident.
 - **Do not silently coerce or fill missing intervals.** Energy bills are wrong-by-orders-of-magnitude if you do. Always require explicit user action.
 - **30-min vs kW**: a 30-min interval of 10 kWh = 20 kW average power. The repo uses kWh throughout; we follow suit, converting to kW only for IRCR demand allocation and BESS power limits.
 - **Time zone**: AWST, no DST. Use tz-naive timestamps end-to-end; add an assertion early.

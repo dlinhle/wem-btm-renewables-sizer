@@ -1,0 +1,20 @@
+{
+  "_source": "Western Power 2026-27 Approved Price List (approved by the ERA 15 May 2026), Tables 8.1 and 8.2 read from the PDF (rows extracted 2026-06-24).",
+  "RT4": {
+    "fixed_c_per_day": 457.810,
+    "on_peak_c_per_kwh": 33.336,
+    "off_peak_c_per_kwh": 8.590
+  },
+  "RT17": {
+    "fixed_c_per_day": 131.883,
+    "on_peak_c_per_kwh": 21.460,
+    "shoulder_c_per_kwh": 12.290,
+    "off_peak_c_per_kwh": 8.853
+  },
+  "RT19": {
+    "fixed_c_per_day": 131.883,
+    "demand_c_per_kva_day": 9.359,
+    "on_peak_c_per_kwh": 18.551,
+    "off_peak_c_per_kwh": 7.345
+  }
+}

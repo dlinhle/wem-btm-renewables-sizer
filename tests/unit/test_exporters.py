@@ -41,7 +41,7 @@ def test_export_bundle_round_trip(tmp_path):
     assert "calendar_map" in paths and paths["calendar_map"].exists()
     # HTML contains the active FY string
     html = paths["html"].read_text(encoding="utf-8")
-    assert "2025-26" in html
+    assert "2026-27" in html
     # CSV has the expected columns
     df = pd.read_csv(paths["csv"])
     assert "npv_aud" in df.columns

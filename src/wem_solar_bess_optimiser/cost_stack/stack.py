@@ -362,7 +362,7 @@ def compute_cost_stack(
                 # whose `flat_c_per_kwh is None`. We now apply the full TOU +
                 # demand + fixed structure using the escalated rates.
                 from .. import ACTIVE_FY_PRICE_LIST
-                latest_fy = int(ACTIVE_FY_PRICE_LIST.split("-")[0]) + 1  # "2025-26" -> 2026
+                latest_fy = int(ACTIVE_FY_PRICE_LIST.split("-")[0]) + 1  # "2026-27" -> 2027
                 with network_mod.use_price_list_fy(latest_fy):
                     rates = network_mod.get_tariff_rates(tariff)
                 rates_esc = network_mod.fallback_escalate_rates(
@@ -404,6 +404,28 @@ def compute_cost_stack(
                 network_breakdown.append(
                     {"fy_end": fy_int, "total_aud": tot, "fallback": True}
                 )
+
+    # Sensitivity scalar: multiply every grid-import cost component by the
+    # configured multiplier. Export revenue is NOT scaled — it's a credit
+    # against the import bill, not an import cost. Baseline and with-system
+    # stacks share the same multiplier so savings stay apples-to-apples.
+    gim = float(getattr(cost_inputs, "grid_import_cost_multiplier", 1.0) or 1.0)
+    if gim != 1.0:
+        energy_u = energy_u * gim
+        lgc_u = lgc_u * gim
+        stc_u = stc_u * gim
+        ess_u = ess_u * gim
+        mkt_u = mkt_u * gim
+        rp_u = rp_u * gim
+        ircr_series = ircr_series * gim
+        network_total *= gim
+        losses_uplift *= gim
+        # Surface the multiplier in the IRCR methodology so the drill-down's
+        # annual_cost_aud matches the actual bill (rcp / capacity_mw stay
+        # un-scaled because they're explanatory inputs, not output dollars).
+        for cy_info in ircr_meth.get("by_cap_year", {}).values():
+            cy_info["annual_cost_aud"] = float(cy_info.get("annual_cost_aud", 0.0)) * gim
+        ircr_meth["grid_import_cost_multiplier"] = gim
 
     per_interval = pd.DataFrame(
         {

@@ -6,7 +6,7 @@ def test_package_imports():
     import wem_solar_bess_optimiser as pkg
 
     assert pkg.__version__
-    assert pkg.ACTIVE_FY_PRICE_LIST == "2025-26"
+    assert pkg.ACTIVE_FY_PRICE_LIST == "2026-27"
 
 
 def test_main_optimiser_entry_point_importable():

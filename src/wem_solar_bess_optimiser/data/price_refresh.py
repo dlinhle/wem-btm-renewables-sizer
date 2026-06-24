@@ -1,13 +1,13 @@
-"""Download and extract Western Power 2025/26 unbundled pricing tables.
+"""Download and extract Western Power unbundled pricing tables.
 
 SPEC §10A. This is a self-contained extractor (does not require the upstream
 ``wp_tariff_calculator`` package). It writes the parsed tables to JSON+CSV
 under ``data/price_lists/<YYYY-YY>/`` and records a SHA-256 checksum of the
 source xlsx.
 
-Run with::
+Run with (defaults to the active FY; pass ``--fy`` for a specific year)::
 
-    python -m wem_solar_bess_optimiser.data.price_refresh
+    python -m wem_solar_bess_optimiser.data.price_refresh --fy 2026-27
 """
 from __future__ import annotations
 
@@ -27,6 +27,18 @@ XLSX_URL_2025_26 = (
     "https://www.westernpower.com.au/49b2d4/siteassets/documents/network-access-prices/"
     "unbundled-pricing-tables-2025-26.xlsx"
 )
+XLSX_URL_2026_27 = (
+    "https://www.westernpower.com.au/49b2fb/siteassets/documents/network-access-prices/"
+    "fy27-price-list.xlsx"
+)
+
+# Per-FY source URL registry, so refresh()/main() can resolve a URL from an FY
+# label. WP's source filename convention changed for FY27 (``fy27-price-list``);
+# we always save it locally under the conventional ``unbundled-pricing-tables-<FY>.xlsx``.
+XLSX_URL_BY_FY: dict[str, str] = {
+    "2025-26": XLSX_URL_2025_26,
+    "2026-27": XLSX_URL_2026_27,
+}
 
 DATA_ROOT = Path(__file__).parent / "price_lists"
 
@@ -183,11 +195,22 @@ def write_tables(tables: dict[str, Table], out_dir: Path) -> None:
     )
 
 
-def refresh(fy: str = "2025-26", url: str = XLSX_URL_2025_26) -> Path:
+def refresh(fy: str = "2025-26", url: str | None = None) -> Path:
     """Download xlsx, validate or record checksum, extract tables, write outputs.
+
+    ``url`` defaults to the source registered for ``fy`` in ``XLSX_URL_BY_FY``.
+    The downloaded bytes are always saved under the conventional local name
+    ``unbundled-pricing-tables-<fy>.xlsx`` regardless of WP's source filename.
 
     Returns the directory the price list was written to.
     """
+    if url is None:
+        url = XLSX_URL_BY_FY.get(fy)
+        if url is None:
+            raise ValueError(
+                f"No source URL registered for FY {fy!r}; pass url=... explicitly "
+                f"or add it to XLSX_URL_BY_FY."
+            )
     out_dir = DATA_ROOT / fy
     xlsx_path = out_dir / f"unbundled-pricing-tables-{fy}.xlsx"
     checksums_path = out_dir / "checksums.json"
@@ -214,8 +237,24 @@ def refresh(fy: str = "2025-26", url: str = XLSX_URL_2025_26) -> Path:
     return out_dir
 
 
-def main() -> int:  # pragma: no cover
-    out_dir = refresh()
+def main(argv: list[str] | None = None) -> int:  # pragma: no cover
+    import argparse
+
+    p = argparse.ArgumentParser(
+        description="Download + extract a Western Power unbundled price list.",
+    )
+    p.add_argument(
+        "--fy",
+        default="2025-26",
+        help="FY label, e.g. 2026-27 (selects the vendored dir + local filename).",
+    )
+    p.add_argument(
+        "--url",
+        default=None,
+        help="Override source xlsx URL. Defaults to XLSX_URL_BY_FY[fy].",
+    )
+    args = p.parse_args(argv)
+    out_dir = refresh(fy=args.fy, url=args.url)
     print(f"Wrote price list to: {out_dir}")
     print(f"Tables: {sorted((out_dir).glob('*.json'))}")
     return 0

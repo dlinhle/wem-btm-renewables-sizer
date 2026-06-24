@@ -1,5 +1,5 @@
 """Western Power tariff reference tables, extracted from the
-2025-26 Price List and cross-checked against the user's calculator workbook.
+2026-27 Price List and cross-checked against the user's calculator workbook.
 
 Everything here is per-tariff network-pricing context that doesn't fit in the
 generic price-list JSON: TOU classifications (per hour-of-day for weekday and
@@ -53,8 +53,11 @@ WEEKDAY_TOU: dict[str, tuple[str, ...]] = {
     # on 15–21, off 21–24. Previously coded as 2-band, dropping the shoulder.
     "RT17": (_OFF,)*12 + (_SH,)*3 + (_ON,)*6 + (_OFF,)*3,
     "RT18": (_OFF,)*12 + (_SH,)*3 + (_ON,)*6 + (_OFF,)*3,
-    "RT19": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
-    "RT20": (_OFF,)*15 + (_ON,)*6 + (_OFF,)*3,
+    # RT19/RT20: 3-band TOU per PDF Table 5.6 / 5.7 — off 00–12, shoulder 12–15,
+    # on 15–21, off 21–24. Same structure as RT17/RT18; the shoulder band was
+    # previously dropped (coded 2-band), leaving Table 8.2's shoulder rate unused.
+    "RT19": (_OFF,)*12 + (_SH,)*3 + (_ON,)*6 + (_OFF,)*3,
+    "RT20": (_OFF,)*12 + (_SH,)*3 + (_ON,)*6 + (_OFF,)*3,
     # RT21/RT22 weekday: overnight 23–04, off 04–07, shoulder 07–15,
     # on 15–21, off 21–23 (PDF Table 5.8). Previously had hour 6 mis-coded
     # as shoulder.
@@ -67,7 +70,7 @@ WEEKDAY_TOU: dict[str, tuple[str, ...]] = {
     "RT37": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
 }
 
-# Weekend hour-of-day classification per the 2025-26 Price List. Until this
+# Weekend hour-of-day classification per the 2026-27 Price List. Until this
 # table was made explicit the code used a blanket "everything that isn't
 # anytime is off_peak on weekends" rule, which under-billed RT34-RT37
 # (whose TOU bands apply Mon-Sun per Tables 5.10-5.12) and dropped the
@@ -79,12 +82,14 @@ WEEKEND_TOU: dict[str, tuple[str, ...]] = {
     "RT2":  (_AT,) * 24,
     "RT13": (_AT,) * 24,
     "RT14": (_AT,) * 24,
-    # RT3 / RT4 / RT15 / RT16 — TOU bands apply every day of the week
-    # (Tables 5.1 / 5.4). Same shape as weekday.
-    "RT3":  (_OFF,)*7 + (_ON,)*14 + (_OFF,)*3,
-    "RT15": (_OFF,)*7 + (_ON,)*14 + (_OFF,)*3,
-    "RT4":  (_OFF,)*8 + (_ON,)*14 + (_OFF,)*2,
-    "RT16": (_OFF,)*8 + (_ON,)*14 + (_OFF,)*2,
+    # RT3 / RT4 / RT15 / RT16 — weekends are OFF-PEAK all day. PDF Tables 5.1 /
+    # 5.4 define the on-peak window for Monday–Friday only; the Saturday–Sunday
+    # column reads "Off-Peak / All times". (Previously mis-coded with the weekday
+    # on-peak shape, over-billing weekend consumption.)
+    "RT3":  (_OFF,) * 24,
+    "RT15": (_OFF,) * 24,
+    "RT4":  (_OFF,) * 24,
+    "RT16": (_OFF,) * 24,
     # RT5-RT8 — weekend = off-peak entire day (Tables 5.2 / 5.3 / 5.5 / 5.6).
     "RT5":  (_OFF,) * 24,
     "RT6":  (_OFF,) * 24,
@@ -95,11 +100,14 @@ WEEKEND_TOU: dict[str, tuple[str, ...]] = {
     "RT18": (_OFF,) * 24,
     "RT19": (_OFF,) * 24,
     "RT20": (_OFF,) * 24,
-    # RT21 / RT22 — overnight 23:00-04:00 + off-peak 04:00-23:00 on weekends
-    # (Table 5.8). Previously coded as off_peak × 24, so the overnight band
-    # was never billed on weekends.
+    # RT21 weekend — overnight 23:00-04:00 + off-peak 04:00-23:00 (Table 5.8).
+    # Previously coded as off_peak × 24, so the overnight band was never billed.
     "RT21": (_OV,)*4 + (_OFF,)*19 + (_OV,)*1,
-    "RT22": (_OV,)*4 + (_OFF,)*19 + (_OV,)*1,
+    # RT22 weekend — super-off-peak 23:00-04:00 + off-peak 04:00-23:00 (Table 5.9
+    # labels the weekend overnight window "Super Off-Peak", unlike RT21). RT22's
+    # overnight / super-off-peak / off-peak rates are all equal, so this is a
+    # label-accuracy fix with no billing effect.
+    "RT22": (_SO,)*4 + (_OFF,)*19 + (_SO,)*1,
     # RT34-RT37 — 5-band TOU applies Mon-Sun per Tables 5.10 / 5.11 / 5.12.
     # Same shape as weekday.
     "RT34": (_OFF,)*6 + (_SH,)*3 + (_SO,)*6 + (_ON,)*6 + (_SH,)*2 + (_OFF,)*1,
@@ -110,7 +118,7 @@ WEEKEND_TOU: dict[str, tuple[str, ...]] = {
 
 
 # ---------------------------------------------------------------------------
-# Metering charges — PDF Tables 8.14 + 8.15 (2025-26 Price List, page 50-52).
+# Metering charges — PDF Tables 8.14 + 8.15 (2026-27 Price List).
 # Total metering = Table 8.14 charge (per reference tariff) + Table 8.15
 # charge (per metering reference service / M-code). Both are c/day per
 # revenue meter.
@@ -127,14 +135,14 @@ WEEKEND_TOU: dict[str, tuple[str, ...]] = {
 
 # Table 8.14 — per-reference-tariff metering charge (c/revenue-meter/day).
 METER_T814_C_PER_DAY: dict[str, float] = {
-    "RT1": 10.632, "RT2": 11.221, "RT3": 11.055, "RT4": 17.437,
-    "RT5": 19.224, "RT6": 19.224, "RT7": 19.224, "RT8": 19.224,
-    "RT11": 19.224,
-    "RT13": 10.632, "RT14": 11.221, "RT15": 11.055, "RT16": 17.437,
-    "RT17": 19.224, "RT18": 19.224, "RT19": 19.224, "RT20": 19.224,
-    "RT21": 19.224, "RT22": 19.224,
-    "RT34": 11.221, "RT35": 10.632, "RT36": 11.221, "RT37": 10.632,
-    "RT38": 19.224, "RT39": 19.224, "RT40": 19.224, "RT41": 19.224,
+    "RT1": 11.886, "RT2": 12.545, "RT3": 12.359, "RT4": 19.494,
+    "RT5": 21.492, "RT6": 21.492, "RT7": 21.492, "RT8": 21.492,
+    "RT11": 21.492,
+    "RT13": 11.886, "RT14": 12.545, "RT15": 12.359, "RT16": 19.494,
+    "RT17": 21.492, "RT18": 21.492, "RT19": 21.492, "RT20": 21.492,
+    "RT21": 21.492, "RT22": 21.492,
+    "RT34": 12.545, "RT35": 11.886, "RT36": 12.545, "RT37": 11.886,
+    "RT38": 21.492, "RT39": 21.492, "RT40": 21.492, "RT41": 21.492,
 }
 
 # Table 8.15 — per-M-code (metering reference service) charge in c/day.
@@ -144,12 +152,12 @@ METER_T814_C_PER_DAY: dict[str, float] = {
 # installations and is significantly more expensive. Tracking AMI here as
 # the default for "M7" / "M14" with the SIM rate parked alongside.
 METER_T815_C_PER_DAY: dict[str, float] = {
-    "M1":   3.232,  "M2":   3.232,  "M3":  36.891,  "M4":  73.785,
-    "M5":  19.713,  "M6":  19.713,  "M7":   3.232,  "M7-SIM": 170.895,
-    "M8":   3.232,  "M9":   3.232,  "M10": 36.891,  "M11": 73.785,
-    "M12": 19.713,  "M13": 19.713,  "M14":  3.232,  "M14-SIM": 170.895,
-    "M15":  0.000,  "M17": 886.956, "M18": 87.167,
-    "M19": 886.956, "M20": 87.167,
+    "M1":   3.613,  "M2":   3.613,  "M3":  41.244,  "M4":  82.490,
+    "M5":  22.039,  "M6":  22.039,  "M7":   3.613,  "M7-SIM": 191.058,
+    "M8":   3.613,  "M9":   3.613,  "M10": 41.244,  "M11": 82.490,
+    "M12": 22.039,  "M13": 22.039,  "M14":  3.613,  "M14-SIM": 191.058,
+    "M15":  0.000,  "M17": 991.603, "M18": 97.451,
+    "M19": 991.603, "M20": 97.451,
 }
 
 # (M-code-when-≤50MWh, M-code-when->50MWh) per tariff.
@@ -214,28 +222,27 @@ def metering_c_per_day(tariff: str, annual_mwh: float) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Demand length charges — Tables 8.12 / 8.13 of the WP 2025-26 Price List.
+# Demand length charges — Tables 8.12 / 8.13 of the WP 2026-27 Price List.
 # Applies to RT5, RT6, RT7, RT8, RT11 above 1,000 kVA at length-billed sites.
 # Two bands: first 10 km, length over 10 km. Each in c/kVA/km/day.
 # ---------------------------------------------------------------------------
 
 # Pricing zone → (rate_first_10km, rate_above_10km) in c/kVA/km/day.
-# Values refreshed from the 2025-26 Price List (Tables 8.12 and 8.13);
-# previous values were ~89% of these (2024-25 vintage).
+# Values refreshed from the 2026-27 Price List (Tables 8.12 and 8.13).
 DEMAND_LENGTH_RATES_LT_7000_KVA: dict[str, tuple[float, float]] = {
     "CBD":    (0.000, 0.000),
-    "Urban":  (2.003, 1.415),
-    "Mining": (0.429, 0.300),
-    "Mixed":  (0.935, 0.646),
-    "Rural":  (0.582, 0.406),
+    "Urban":  (2.178, 1.538),
+    "Mining": (0.466, 0.326),
+    "Mixed":  (1.017, 0.702),
+    "Rural":  (0.633, 0.441),
 }
 
 DEMAND_LENGTH_RATES_GT_7000_KVA: dict[str, tuple[float, float]] = {
     "CBD":    (0.000, 0.000),
-    "Urban":  (1.715, 1.204),
-    "Mining": (0.371, 0.258),
-    "Mixed":  (0.805, 0.558),
-    "Rural":  (0.505, 0.347),
+    "Urban":  (1.865, 1.309),
+    "Mining": (0.403, 0.281),
+    "Mixed":  (0.875, 0.607),
+    "Rural":  (0.549, 0.377),
 }
 
 
@@ -261,25 +268,25 @@ def demand_length_charge_aud(
 
 
 # ---------------------------------------------------------------------------
-# RT7/RT8 administration charges — Table 8.17 of the 2025-26 Price List.
+# RT7/RT8 administration charges — Table 8.17 of the 2026-27 Price List.
 # Flat daily charge in cents/day, tier-banded by chargeable demand.
 # ---------------------------------------------------------------------------
 
 RT7_RT8_ADMIN_C_PER_DAY: dict[str, float] = {
-    "LT_7000": 6215.905,
-    "GE_7000": 10825.698,
+    "LT_7000": 6758.157,
+    "GE_7000": 11770.090,
 }
 
 
 # ---------------------------------------------------------------------------
-# RT8 LV component — Table 8.18.
+# RT8 LV component — Table 8.18 of the 2026-27 Price List.
 # RT8 customers connect at LV rather than HV at the zone substation, so they
 # pay an additional fixed + per-kVA daily charge on top of the RT7-style
 # structure (PDF §5.6.1c-d).
 # ---------------------------------------------------------------------------
 
-RT8_LV_FIXED_C_PER_DAY: float = 1294.562
-RT8_LV_VARIABLE_C_PER_KVA_DAY: float = 12.622
+RT8_LV_FIXED_C_PER_DAY: float = 1407.495
+RT8_LV_VARIABLE_C_PER_KVA_DAY: float = 13.723
 
 
 # ---------------------------------------------------------------------------
@@ -359,7 +366,8 @@ def pricing_zone_for_tni(tni: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Discount Factor for RT5 / RT6 demand charge, per WP 2025-26 Price List:
+# Discount Factor for RT5 / RT6 demand charge, per WP 2026-27 Price List
+# (Table 5.2 §5.3.2 — DF = 30%, unchanged from prior years):
 # For MD < 1000 kVA          : (E_off_peak / E_total) * 0.3
 # For 1000 <= MD < 1500 kVA  : ((1500 - MD)/500) * (E_off_peak / E_total) * 0.3
 # For MD >= 1500 kVA         : 0
@@ -390,7 +398,7 @@ DEMAND_BASIS_BY_TARIFF: dict[str, str] = {
     "RT20": "monthly_on_peak_max",
     "RT36": "monthly_on_peak_max",
     "RT37": "monthly_on_peak_max",
-    # Tariffs with no demand charge per the 2025-26 Price List (Table 8.1).
+    # Tariffs with no demand charge per the 2026-27 Price List (Table 8.1).
     # RT2 and RT18 were previously defaulted to monthly_max as a defensive
     # placeholder; neither has a demand rate in the PDF, so "none" is correct
     # and avoids accidentally billing demand if a stray rate ever appears.
@@ -409,7 +417,7 @@ def demand_basis_for(tariff: str) -> str:
 # ---------------------------------------------------------------------------
 # Per-tariff demand BILLING UNIT.
 # Most demand-billed tariffs charge against the peak in kVA, but per the
-# 2025-26 Price List a small number bill against kW instead:
+# 2026-27 Price List a small number bill against kW instead:
 #   * RT19 — §5.13b: demand charge expressed in $/kW/day
 #   * RT37 — §5.19b: demand charge expressed in $/kW/day
 # All other demand-billed tariffs (RT5/RT6/RT7/RT8/RT15/RT16/RT20/RT36) bill

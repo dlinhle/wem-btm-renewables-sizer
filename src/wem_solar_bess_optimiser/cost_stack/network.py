@@ -1,4 +1,4 @@
-"""Network charges from vendored Western Power 2025/26 price list.
+"""Network charges from the vendored Western Power price list (active FY 2026/27).
 
 SPEC §5.1, §10A, §11.
 
@@ -152,16 +152,31 @@ def get_tariff_rates(tariff: str, fy: str | None = None) -> TariffRates:
                     return v
         return None
 
+    def _energy(*names: str) -> float | None:
+        """Energy-band rate by header name.
+
+        A literal ``0`` means the band does not apply to this tariff: the
+        FY2026-27 price list uses ``0`` where earlier lists used a dash, so we
+        normalise ``0`` -> ``None`` to preserve the "not applicable" semantics
+        the rest of the calculator relies on (e.g. the flat-vs-TOU routing in
+        :func:`network_annual_cost`, which keys off ``flat_c_per_kwh is None``).
+        """
+        for name in names:
+            v = _col(name)
+            if v:  # non-zero and non-None
+                return v
+        return None
+
     return TariffRates(
         tariff=tariff,
         table_id=table_id,
         fixed_c_per_day=_col("fixed charge") or _col("fixed price"),
-        flat_c_per_kwh=_col("flat energy"),
-        on_peak_c_per_kwh=_col("on-peak energy") or _col("on-peak"),
-        shoulder_c_per_kwh=_col("shoulder energy") or _col("shoulder"),
-        off_peak_c_per_kwh=_col("off-peak energy") or _col("off-peak"),
-        overnight_c_per_kwh=_col("overnight energy") or _col("overnight"),
-        super_off_peak_c_per_kwh=_col("super off-peak") or _col("super-off-peak"),
+        flat_c_per_kwh=_energy("flat energy"),
+        on_peak_c_per_kwh=_energy("on-peak energy", "on-peak"),
+        shoulder_c_per_kwh=_energy("shoulder energy", "shoulder"),
+        off_peak_c_per_kwh=_energy("off-peak energy", "off-peak"),
+        overnight_c_per_kwh=_energy("overnight energy", "overnight"),
+        super_off_peak_c_per_kwh=_energy("super off-peak", "super-off-peak"),
         demand_c_per_kva_day=_demand_rate(),
         raw_headers=tbl["headers"],
         raw_units=tbl["units"],
@@ -621,7 +636,7 @@ def _rate_override(tariff: str, attr_name: str, rates: "TariffRates", default: f
 
 
 def current_fy_label() -> str:
-    """Return the FY-label string for the active price list (e.g. ``2025-26``)."""
+    """Return the FY-label string for the active price list (e.g. ``2026-27``)."""
     return _CURRENT_FY
 
 
