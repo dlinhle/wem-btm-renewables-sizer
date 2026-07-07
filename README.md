@@ -383,3 +383,54 @@ CI can gate on its exit code (= number of FAILs).
 
 See `LICENSE` (or repo metadata) — internal project, distributed alongside
 [`wp_tariff_calculator`](https://github.com/dlinhle/wem-electricity-price-calculator).
+
+---
+
+## Self-hosted web app (`wem-web`)
+
+A FastAPI + HTMX web front end over the same engine, with two functions:
+
+1. **Size renewables** - single-site or batch sizing sweeps with full
+   HTML/PDF report bundles.
+2. **Optimise WP network tariff** - standalone cheapest-eligible-tariff
+   search (single or batch), with its own HTML/PDF/CSV report bundle.
+
+Features: admin-managed user accounts (session-cookie login, argon2
+passwords), background job queue (SQLite-backed, cancellable, progress
+polling), versioned global cost-stack assumptions with an in-browser YAML
+editor + validation + diff, per-run assumption overrides, realized-assumptions
+viewer per run, and ZIP export (HTML + PDF + CSV/XLSX) for every run, batch,
+and batch project.
+
+### Run locally
+
+```bash
+pip install -e ".[web]"
+wem-web-admin create-admin --username admin   # prompts for password
+wem-web                                        # http://127.0.0.1:8000
+```
+
+State lives under `DATA_DIR` (default `./web_data`): SQLite DB, uploads and
+output bundles. Environment variables: `DATA_DIR`, `SECRET_KEY`,
+`SWEEP_WORKERS` (process parallelism per sweep), `COOKIE_SECURE` (set `1`
+behind HTTPS).
+
+### Run with Docker
+
+```bash
+docker compose up -d --build
+docker compose run --rm web wem-web-admin create-admin --username admin
+# open http://localhost:8000
+```
+
+The compose file mounts a `wem_data` volume at `/data` for all state.
+
+Notes:
+- **Keep uvicorn at `--workers 1`** - the job worker runs in-process and
+  SQLite has a single writer. Scale sweep throughput with `SWEEP_WORKERS`.
+- The Docker image installs the package **editable** so
+  `solar_base_data/` (copied into the image) resolves; a plain install would
+  silently fall back to synthetic solar profiles.
+- CSRF posture: all mutations are POST with a `SameSite=Lax` session cookie -
+  adequate for an internal tool; put a TLS proxy in front and set
+  `COOKIE_SECURE=1` for anything reachable beyond your LAN.

@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}{{ job.name }} — WEM Sizer{% endblock %}
+{% block content %}
+<h1>#{{ job.id }} — {{ job.name }}</h1>
+<p class="muted">
+  {{ 'Sizing' if job.function == 'sizing' else 'WP tariff optimisation' }} ·
+  {{ job.kind }} · created {{ job.created_at }} by {{ job.username }}
+  {% if job.finished_at %} · finished {{ job.finished_at }}{% endif %}
+</p>
+
+{% include "partials/job_progress.html" %}
+
+<div class="toolbar">
+  {% if is_active %}
+  <form method="post" action="/jobs/{{ job.id }}/cancel">
+    <button type="submit" class="btn-danger">Cancel</button>
+  </form>
+  {% endif %}
+  {% if job.status == 'succeeded' %}
+  <a class="btn" href="/jobs/{{ job.id }}/download.zip">Download ZIP (HTML + PDF)</a>
+  {% endif %}
+  {% if job.output_dir %}
+  <a class="btn btn-secondary" href="/jobs/{{ job.id }}/assumptions">Run assumptions</a>
+  <a class="btn btn-secondary" href="/jobs/{{ job.id }}/log" target="_blank">Job log</a>
+  {% endif %}
+  {% if job.status in ('failed', 'cancelled', 'succeeded') %}
+  <form method="post" action="/jobs/{{ job.id }}/rerun">
+    <button type="submit" class="btn-secondary">Re-run</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if job.status == 'succeeded' %}
+
+  {% if job.function == 'sizing' and job.kind == 'single' and result.best %}
+  <h2>Best configuration</h2>
+  <table>
+    <thead><tr><th>Solar kW</th><th>BESS kWh</th><th>Tariff</th>
+    <th>Year-1 savings</th><th>NPV</th><th>IRR</th><th>Payback</th></tr></thead>
+    <tbody><tr>
+      <td class="num">{{ result.best.solar_dc_kw|num(0) }}</td>
+      <td class="num">{{ result.best.bess_kwh|num(0) }}</td>
+      <td>{{ result.best.tariff }}</td>
+      <td class="num">{{ result.best.savings_year1_aud|aud }}</td>
+      <td class="num">{{ result.best.npv_aud|aud }}</td>
+      <td class="num">{% if result.best.irr_pct is not none %}{{ result.best.irr_pct|num }}%{% else %}—{% endif %}</td>
+      <td class="num">{% if result.best.payback_years is not none %}{{ result.best.payback_years|num }} yrs{% else %}—{% endif %}</td>
+    </tr></tbody>
+  </table>
+  <h2>Full report</h2>
+  <iframe class="report" src="/jobs/{{ job.id }}/files/report.html"></iframe>
+
+  {% elif job.function == 'sizing' and job.kind == 'batch' %}
+  <h2>Projects</h2>
+  <table>
+    <thead><tr><th>Project</th><th>Status</th><th>Tariff</th><th>Best solar kW</th>
+    <th>Best BESS kWh</th><th>Best NPV</th><th>IRR</th><th></th></tr></thead>
+    <tbody>
+    {% for p in projects %}
+      <tr>
+        <td>{% if p.success %}<a href="/jobs/{{ job.id }}/files/{{ p.dirname }}/report.html" target="_blank">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}</td>
+        <td>{% if p.success %}<span class="badge succeeded">ok</span>{% else %}<span class="badge failed">failed</span> <span class="muted">{{ p.error }}</span>{% endif %}</td>
+        <td>{{ p.tariff or '—' }}</td>
+        <td class="num">{{ p.best_solar_kw|num(0) if p.best_solar_kw is not none else '—' }}</td>
+        <td class="num">{{ p.best_bess_kwh|num(0) if p.best_bess_kwh is not none else '—' }}</td>
+        <td class="num">{{ p.best_npv_aud|aud }}</td>
+        <td class="num">{% if p.best_irr_pct is not none %}{{ p.best_irr_pct|num }}%{% else %}—{% endif %}</td>
+        <td>{% if p.success %}<a class="btn btn-sm btn-secondary" href="/jobs/{{ job.id }}/projects/{{ p.dirname }}/download.zip">ZIP</a>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <h2>Cross-project summary</h2>
+  <iframe class="report" src="/jobs/{{ job.id }}/files/batch_summary.html"></iframe>
+
+  {% elif job.function == 'tariff' and job.kind == 'single' %}
+  {% if result.chosen %}
+  <div class="ok"><strong>Cheapest eligible tariff: {{ result.chosen }}</strong></div>
+  {% endif %}
+  <h2>Report</h2>
+  <iframe class="report" src="/jobs/{{ job.id }}/files/report.html"></iframe>
+
+  {% elif job.function == 'tariff' and job.kind == 'batch' %}
+  <h2>Projects</h2>
+  <table>
+    <thead><tr><th>Project</th><th>Status</th><th>Chosen tariff</th><th></th></tr></thead>
+    <tbody>
+    {% for p in projects %}
+      <tr>
+        <td>{% if p.ok %}<a href="/jobs/{{ job.id }}/files/{{ p.project }}/report.html" target="_blank">{{ p.project }}</a>{% else %}{{ p.project }}{% endif %}</td>
+        <td>{% if p.ok %}<span class="badge succeeded">ok</span>{% else %}<span class="badge failed">failed</span> <span class="muted">{{ p.error }}</span>{% endif %}</td>
+        <td>{{ p.chosen or '—' }}</td>
+        <td>{% if p.ok %}<a class="btn btn-sm btn-secondary" href="/jobs/{{ job.id }}/projects/{{ p.project }}/download.zip">ZIP</a>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <h2>Summary</h2>
+  <iframe class="report" src="/jobs/{{ job.id }}/files/summary.html"></iframe>
+  {% endif %}
+
+{% endif %}
+{% endblock %}

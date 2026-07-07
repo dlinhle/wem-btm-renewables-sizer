@@ -1,0 +1,15 @@
+{% if error %}
+<div class="error">{{ error }}</div>
+{% endif %}
+{% if upload_id %}
+<div class="ok">{{ projects|length }} project(s) detected</div>
+<input type="hidden" name="upload_id" value="{{ upload_id }}" form="run-form">
+<table>
+  <thead><tr><th>Project</th><th>Load file</th></tr></thead>
+  <tbody>
+  {% for name, file in projects %}
+    <tr><td>{{ name }}</td><td class="muted">{{ file }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}

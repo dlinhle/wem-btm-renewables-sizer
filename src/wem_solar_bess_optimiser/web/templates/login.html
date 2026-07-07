@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Log in — WEM Sizer{% endblock %}
+{% block content %}
+<div class="login-box card">
+  <h1>WEM BTM Renewables Sizer</h1>
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+  <form method="post" action="/login">
+    <input type="hidden" name="next" value="{{ next }}">
+    <div class="field">
+      <label for="username">Username</label>
+      <input type="text" id="username" name="username" autofocus required>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <input type="password" id="password" name="password" required>
+    </div>
+    <button type="submit">Log in</button>
+  </form>
+</div>
+{% endblock %}

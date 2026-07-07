@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Assumptions — run #{{ job.id }} — WEM Sizer{% endblock %}
+{% block content %}
+<h1>Run assumptions — #{{ job.id }} {{ job.name }}</h1>
+<p><a href="/jobs/{{ job.id }}">← back to run</a></p>
+
+<h2>Submitted parameters</h2>
+<table>
+  <tbody>
+  {% for k, v in params.items() %}
+    <tr><td>{{ k }}</td><td>{{ v }}</td></tr>
+  {% endfor %}
+  <tr><td>assumptions version</td>
+      <td>{% if job.overrides_yaml %}per-run override
+          {% elif job.assumptions_version_id %}<a href="/assumptions/{{ job.assumptions_version_id }}">v{{ job.assumptions_version_id }}</a>
+          {% else %}n/a (tariff runs use vendored price lists){% endif %}</td></tr>
+  {% if job.nmi %}<tr><td>NMI</td><td>{{ job.nmi }}</td></tr>{% endif %}
+  </tbody>
+</table>
+
+{% if sections %}
+<h2>Realized assumptions ({{ 'selection.json' if job.function == 'tariff' else 'assumptions.json' }})</h2>
+{% for section, values in sections.items() %}
+<h2 style="font-size:15px">{{ section }}</h2>
+<table>
+  <tbody>
+  {% for k, v in values.items() %}
+    <tr><td style="width:320px">{{ k }}</td><td>{{ v }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endfor %}
+{% elif job.status == 'succeeded' %}
+<p class="muted">No realized-assumptions file found in the output bundle.</p>
+{% else %}
+<p class="muted">Realized assumptions appear here once the run completes.</p>
+{% endif %}
+
+{% if job.overrides_yaml %}
+<h2>Per-run cost-stack override</h2>
+<pre class="card" style="overflow:auto; font-size:12px">{{ job.overrides_yaml }}</pre>
+{% endif %}
+{% endblock %}

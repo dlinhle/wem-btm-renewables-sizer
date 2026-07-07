@@ -1,0 +1,23 @@
+<div id="job-progress"
+     {% if is_active %}hx-get="/jobs/{{ job.id }}/progress" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <div class="toolbar">
+    <span class="badge {{ job.status }}">{{ job.status }}</span>
+    {% if job.cancel_requested and job.status == 'running' %}
+      <span class="muted">cancelling… (finishes the in-flight cell first)</span>
+    {% endif %}
+  </div>
+  {% if job.status == 'running' and job.progress_pct is not none %}
+  <div class="progress-track">
+    <div class="progress-fill" style="width: {{ job.progress_pct }}%"></div>
+  </div>
+  {% endif %}
+  {% if is_active %}
+  <p class="muted">
+    {% if job.progress_stage %}<strong>{{ job.progress_stage }}</strong> — {{ job.progress_msg }}
+    {% else %}Waiting for the worker to pick this job up…{% endif %}
+  </p>
+  {% endif %}
+  {% if job.status == 'failed' and job.error %}
+  <div class="error">{{ job.error }}</div>
+  {% endif %}
+</div>

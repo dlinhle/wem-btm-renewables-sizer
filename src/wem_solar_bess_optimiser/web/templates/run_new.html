@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}New sizing run — WEM Sizer{% endblock %}
+{% block content %}
+<h1>Size renewables — single site</h1>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<div class="card">
+  <h3>1. Load profile</h3>
+  <p class="muted">CSV (<code>Interval_Start,kWh</code>) or NEM12 (<code>.dat</code>/<code>.nem12</code>/<code>.csv</code>).
+  Needs 12 contiguous months of 30-minute data.</p>
+  <form id="upload-form" hx-post="/upload/single" hx-encoding="multipart/form-data"
+        hx-target="#upload-result" hx-indicator="#upload-busy">
+    <div class="toolbar">
+      <input type="file" name="file" accept=".csv,.dat,.nem12" required>
+      <button type="submit">Upload &amp; check</button>
+      <span id="upload-busy" class="htmx-indicator muted">parsing…</span>
+    </div>
+  </form>
+  <div id="upload-result"></div>
+</div>
+
+<form id="run-form" method="post" action="/jobs/sizing/single">
+<div class="card">
+  <h3>2. Sweep parameters</h3>
+  <div class="field">
+    <label>Run name (optional)</label>
+    <input type="text" name="name" placeholder="e.g. Acme Depot FY27">
+  </div>
+  <div class="grid-3">
+    <div class="field"><label>Solar kW min</label><input type="number" step="any" name="solar_min" value="0"></div>
+    <div class="field"><label>Solar kW max</label><input type="number" step="any" name="solar_max" value="500"></div>
+    <div class="field"><label>Solar kW step</label><input type="number" step="any" name="solar_step" value="50"></div>
+  </div>
+  <div class="grid-3">
+    <div class="field"><label>BESS kWh min</label><input type="number" step="any" name="bess_min" value="0"></div>
+    <div class="field"><label>BESS kWh max</label><input type="number" step="any" name="bess_max" value="500"></div>
+    <div class="field"><label>BESS kWh step</label><input type="number" step="any" name="bess_step" value="50"></div>
+  </div>
+  <div class="grid-3">
+    <div class="field">
+      <label>Dispatch</label>
+      <select name="dispatch">
+        <option value="lp">LP (perfect foresight, slower)</option>
+        <option value="rule">Rule (heuristic, faster)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Voltage</label>
+      <select name="voltage"><option>LV</option><option>HV</option></select>
+    </div>
+    <div class="field"><label>Power factor</label>
+      <input type="number" step="0.01" min="0.1" max="1" name="power_factor" value="0.9"></div>
+  </div>
+  <div class="checkline">
+    <input type="hidden" name="auto_range" value="false">
+    <input type="checkbox" id="auto_range" name="auto_range" value="true">
+    <label for="auto_range">Auto-range (derive sweep bounds from the load)</label>
+  </div>
+  <div class="checkline">
+    <input type="hidden" name="coarse_refine" value="false">
+    <input type="checkbox" id="coarse_refine" name="coarse_refine" value="true">
+    <label for="coarse_refine">Coarse → refine (much faster on large grids)</label>
+  </div>
+</div>
+
+<div class="card">
+  <details>
+    <summary>Advanced overrides</summary>
+    <div class="grid-3" style="margin-top:14px">
+      <div class="field"><label>Project life (years)</label>
+        <input type="number" name="project_life_years" value="20"></div>
+      <div class="field"><label>Network tariff (blank = auto-select)</label>
+        <input type="text" name="tariff" placeholder="e.g. RT36"></div>
+      <div class="field"><label>Solar azimuth (°)</label>
+        <input type="number" name="solar_azimuth_deg" value="0"></div>
+      <div class="field"><label>Grid import cost multiplier</label>
+        <input type="number" step="any" name="grid_import_cost_multiplier" value="1.0"></div>
+      <div class="field"><label>BESS capex $/kWh (blank = default)</label>
+        <input type="text" name="capex_bess_per_kwh"></div>
+      <div class="field"><label>STC install date</label>
+        <input type="month" name="stc_install"></div>
+    </div>
+    <div class="checkline">
+      <input type="hidden" name="per_cell_tariff" value="false">
+      <input type="checkbox" id="per_cell_tariff" name="per_cell_tariff" value="true" checked>
+      <label for="per_cell_tariff">Re-select tariff per cell</label>
+    </div>
+    <div class="checkline">
+      <input type="hidden" name="exclude_demand_tariffs" value="false">
+      <input type="checkbox" id="exclude_demand_tariffs" name="exclude_demand_tariffs" value="true">
+      <label for="exclude_demand_tariffs">Energy-only (exclude demand tariffs)</label>
+    </div>
+    <div class="checkline">
+      <input type="hidden" name="include_rt5_rt6" value="false">
+      <input type="checkbox" id="include_rt5_rt6" name="include_rt5_rt6" value="true" checked>
+      <label for="include_rt5_rt6">Include RT5/RT6 metered-demand tariffs</label>
+    </div>
+    <div class="field" style="margin-top:14px">
+      <label>Cost-stack assumptions for this run
+        {% if active_version %}(pre-filled from active v{{ active_version.id }} — edit to override for this run only){% endif %}
+      </label>
+      <textarea class="yaml" name="overrides_yaml">{{ active_yaml }}</textarea>
+    </div>
+  </details>
+</div>
+
+<button type="submit">Queue sizing run</button>
+</form>
+{% endblock %}

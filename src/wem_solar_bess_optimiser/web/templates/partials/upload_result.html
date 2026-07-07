@@ -1,0 +1,26 @@
+{% if error %}
+<div class="error">{{ error }}</div>
+{% endif %}
+{% if preview and not error %}
+<div class="ok">
+  <strong>{{ preview.filename }}</strong> ({{ preview.source_type }})
+  — {{ preview.annual_mwh }} MWh over {{ preview.start }} → {{ preview.end }}
+  {% if preview.nmi %} · NMI {{ preview.nmi }}{% endif %}
+</div>
+{% endif %}
+{% if preview %}
+<input type="hidden" name="upload_id" value="{{ preview.upload_id }}" form="run-form">
+{% if preview.nmis|length > 1 %}
+<div class="field">
+  <label>NMI ({{ preview.nmis|length }} found in NEM12 file)</label>
+  <select name="nmi" form="run-form"
+          hx-post="/upload/single/nmi" hx-target="#upload-result" hx-include="this,[name=upload_id]">
+    {% for n in preview.nmis %}
+    <option value="{{ n }}" {% if n == preview.nmi %}selected{% endif %}>{{ n }}</option>
+    {% endfor %}
+  </select>
+</div>
+{% elif preview.nmi %}
+<input type="hidden" name="nmi" value="{{ preview.nmi }}" form="run-form">
+{% endif %}
+{% endif %}

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Assumptions v{{ version.id }} — WEM Sizer{% endblock %}
+{% block content %}
+<h1>Assumptions v{{ version.id }}
+  {% if version.is_active %}<span class="badge active">active</span>{% endif %}
+</h1>
+<p class="muted">{{ version.comment }} · created {{ version.created_at }}</p>
+<div class="toolbar">
+  <a href="/assumptions">← all versions</a>
+  {% if user.role == 'admin' %}
+  <a class="btn btn-sm btn-secondary" href="/assumptions/{{ version.id }}/edit">Edit as new version</a>
+  {% if not version.is_active %}
+  <form method="post" action="/assumptions/{{ version.id }}/activate" style="display:inline">
+    <button type="submit" class="btn-sm">Activate</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</div>
+
+{% if diff_html %}
+<h2>Diff vs active</h2>
+<div class="card" style="overflow:auto">{{ diff_html|safe }}</div>
+{% endif %}
+
+<h2>YAML</h2>
+<pre class="card" style="overflow:auto; font-size:12px; font-family: ui-monospace, Consolas, monospace">{{ version.yaml_text }}</pre>
+{% endblock %}

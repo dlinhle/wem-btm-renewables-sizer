@@ -1,0 +1,18 @@
+services:
+  web:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      SECRET_KEY: ${SECRET_KEY:-change-me}
+      DATA_DIR: /data
+      # Process-level parallelism per sweep (cells are independent).
+      SWEEP_WORKERS: "4"
+      # Set to "1" when serving over HTTPS (TLS-terminating proxy).
+      COOKIE_SECURE: "0"
+    volumes:
+      - wem_data:/data
+    restart: unless-stopped
+
+volumes:
+  wem_data:

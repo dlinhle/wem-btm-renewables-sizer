@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Users — WEM Sizer{% endblock %}
+{% block content %}
+<h1>Users</h1>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<div class="card">
+  <h3>Create user</h3>
+  <form method="post" action="/admin/users" class="grid-4" style="align-items:end">
+    <div class="field">
+      <label>Username</label>
+      <input type="text" name="username" required>
+    </div>
+    <div class="field">
+      <label>Password</label>
+      <input type="password" name="password" required>
+    </div>
+    <div class="field">
+      <label>Role</label>
+      <select name="role">
+        <option value="user">user</option>
+        <option value="admin">admin</option>
+      </select>
+    </div>
+    <div class="field"><button type="submit">Create</button></div>
+  </form>
+</div>
+
+<table>
+  <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for u in users %}
+    <tr>
+      <td>{{ u.username }}</td>
+      <td>
+        <form method="post" action="/admin/users/{{ u.id }}/role" style="display:inline">
+          <select name="role" onchange="this.form.submit()" {% if u.id == user.id %}disabled{% endif %}>
+            <option value="user" {% if u.role == 'user' %}selected{% endif %}>user</option>
+            <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>admin</option>
+          </select>
+        </form>
+      </td>
+      <td>{% if u.disabled %}<span class="badge cancelled">disabled</span>{% else %}<span class="badge active">active</span>{% endif %}</td>
+      <td class="muted">{{ u.created_at }}</td>
+      <td>
+        {% if u.id != user.id %}
+        <form method="post" action="/admin/users/{{ u.id }}/toggle-disabled" style="display:inline">
+          <button type="submit" class="btn-sm {% if u.disabled %}btn-secondary{% else %}btn-danger{% endif %}">
+            {% if u.disabled %}Enable{% else %}Disable{% endif %}
+          </button>
+        </form>
+        {% endif %}
+        <details style="display:inline-block; margin:0 0 0 8px;">
+          <summary class="muted">reset password</summary>
+          <form method="post" action="/admin/users/{{ u.id }}/reset-password" style="display:flex;gap:6px;margin-top:6px">
+            <input type="password" name="password" placeholder="new password" required>
+            <button type="submit" class="btn-sm">Set</button>
+          </form>
+        </details>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

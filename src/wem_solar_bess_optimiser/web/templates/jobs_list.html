@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Runs — WEM Sizer{% endblock %}
+{% block content %}
+<h1>Runs</h1>
+<div class="toolbar">
+  <a class="btn btn-sm {% if function %}btn-secondary{% endif %}" href="/jobs">All</a>
+  <a class="btn btn-sm {% if function != 'sizing' %}btn-secondary{% endif %}" href="/jobs?function=sizing">Sizing</a>
+  <a class="btn btn-sm {% if function != 'tariff' %}btn-secondary{% endif %}" href="/jobs?function=tariff">Tariff</a>
+</div>
+{% if jobs %}
+<table>
+  <thead><tr><th>#</th><th>Name</th><th>Function</th><th>Kind</th><th>Status</th>
+  <th>Progress</th><th>Owner</th><th>Created</th><th>Finished</th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr>
+      <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
+      <td><a href="/jobs/{{ j.id }}">{{ j.name }}</a></td>
+      <td>{{ 'Sizing' if j.function == 'sizing' else 'Tariff' }}</td>
+      <td>{{ j.kind }}</td>
+      <td><span class="badge {{ j.status }}">{{ j.status }}</span></td>
+      <td class="muted">{% if j.progress_pct is not none and j.status == 'running' %}{{ j.progress_pct|round|int }}%{% endif %}</td>
+      <td class="muted">{{ j.username }}</td>
+      <td class="muted">{{ j.created_at }}</td>
+      <td class="muted">{{ j.finished_at or '' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No runs yet.</p>
+{% endif %}
+{% endblock %}

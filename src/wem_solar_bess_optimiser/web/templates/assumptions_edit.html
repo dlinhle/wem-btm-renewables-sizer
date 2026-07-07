@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Edit assumptions — WEM Sizer{% endblock %}
+{% block content %}
+<h1>New assumptions version <span class="muted">(based on v{{ base_version.id }})</span></h1>
+<p><a href="/assumptions">← all versions</a></p>
+
+<form method="post" action="/assumptions">
+  <input type="hidden" name="base_version_id" value="{{ base_version.id }}">
+  <div class="field">
+    <label>Comment (what changed?)</label>
+    <input type="text" name="comment" value="{{ comment }}" placeholder="e.g. FY28 flat rate to $95/MWh">
+  </div>
+  <div class="field">
+    <label>Cost-stack YAML</label>
+    <textarea class="yaml" name="yaml_text" spellcheck="false">{{ yaml_text }}</textarea>
+  </div>
+  <div id="validation-result">
+    {% include "partials/validation_result.html" %}
+  </div>
+  <div class="toolbar">
+    <button type="button" class="btn-secondary"
+            hx-post="/assumptions/validate" hx-target="#validation-result"
+            hx-include="closest form">Validate</button>
+    <button type="submit">Save as new version</button>
+    <label class="checkline" style="font-weight:400">
+      <input type="hidden" name="activate" value="false">
+      <input type="checkbox" name="activate" value="true" checked> Activate immediately
+    </label>
+  </div>
+</form>
+{% endblock %}

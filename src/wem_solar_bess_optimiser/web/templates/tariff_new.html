@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Optimise WP tariff — WEM Sizer{% endblock %}
+{% block content %}
+<h1>Optimise Western Power network tariff</h1>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+<p class="muted">Prices every eligible WP reference tariff against the load and picks the cheapest.
+Runs in seconds.</p>
+
+<div class="card">
+  <h3>1. Load data</h3>
+  <div class="toolbar">
+    <label class="checkline" style="font-weight:400">
+      <input type="radio" name="mode" value="single" checked
+             onclick="document.getElementById('single-up').style.display='';document.getElementById('batch-up').style.display='none';document.getElementById('run-form').action='/jobs/tariff/single'">
+      Single site
+    </label>
+    <label class="checkline" style="font-weight:400">
+      <input type="radio" name="mode" value="batch"
+             onclick="document.getElementById('single-up').style.display='none';document.getElementById('batch-up').style.display='';document.getElementById('run-form').action='/jobs/tariff/batch'">
+      Batch (multiple sites)
+    </label>
+  </div>
+  <div id="single-up">
+    <form id="upload-form" hx-post="/upload/single" hx-encoding="multipart/form-data"
+          hx-target="#upload-result" hx-indicator="#upload-busy">
+      <div class="toolbar">
+        <input type="file" name="file" accept=".csv,.dat,.nem12" required>
+        <button type="submit">Upload &amp; check</button>
+        <span id="upload-busy" class="htmx-indicator muted">parsing…</span>
+      </div>
+    </form>
+  </div>
+  <div id="batch-up" style="display:none">
+    <p class="muted">ZIP with one folder per project, or multiple load files.</p>
+    <form id="upload-form-batch" hx-post="/upload/batch" hx-encoding="multipart/form-data"
+          hx-target="#upload-result" hx-indicator="#upload-busy-b">
+      <div class="toolbar">
+        <input type="file" name="files" accept=".csv,.dat,.nem12,.zip" multiple>
+        <button type="submit">Upload &amp; preview projects</button>
+        <span id="upload-busy-b" class="htmx-indicator muted">extracting…</span>
+      </div>
+    </form>
+  </div>
+  <div id="upload-result"></div>
+</div>
+
+<form id="run-form" method="post" action="/jobs/tariff/single">
+<div class="card">
+  <h3>2. Site inputs</h3>
+  <div class="field">
+    <label>Run name (optional)</label>
+    <input type="text" name="name" placeholder="e.g. Acme Depot tariff check">
+  </div>
+  <div class="grid-3">
+    <div class="field">
+      <label>Voltage</label>
+      <select name="voltage"><option>LV</option><option>HV</option></select>
+    </div>
+    <div class="field"><label>Power factor</label>
+      <input type="number" step="0.01" min="0.1" max="1" name="power_factor" value="0.9"></div>
+    <div class="field"><label>TNI</label>
+      <input type="text" name="tni" value="WMUR"></div>
+    <div class="field"><label>Distance to substation (km)</label>
+      <input type="number" step="any" name="distance_km" value="0"></div>
+    <div class="field"><label>Contract max demand kVA (optional)</label>
+      <input type="text" name="cmd_kva"></div>
+    <div class="field"><label>FY end override (blank = auto from data)</label>
+      <input type="text" name="fy_end" placeholder="e.g. 2027"></div>
+  </div>
+  <div class="checkline">
+    <input type="hidden" name="include_rt5_rt6" value="false">
+    <input type="checkbox" id="include_rt5_rt6" name="include_rt5_rt6" value="true" checked>
+    <label for="include_rt5_rt6">Include RT5/RT6 metered-demand tariffs (untick for forecast/synthetic loads)</label>
+  </div>
+  <div class="checkline">
+    <input type="hidden" name="exclude_demand_tariffs" value="false">
+    <input type="checkbox" id="exclude_demand_tariffs" name="exclude_demand_tariffs" value="true">
+    <label for="exclude_demand_tariffs">Energy-only (exclude all demand tariffs)</label>
+  </div>
+</div>
+<button type="submit">Run tariff optimisation</button>
+</form>
+{% endblock %}

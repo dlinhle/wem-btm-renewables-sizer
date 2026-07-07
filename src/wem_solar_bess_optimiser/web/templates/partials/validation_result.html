@@ -1,0 +1,7 @@
+{% if validation %}
+  {% if validation.ok %}
+  <div class="ok">Valid ✓ — {{ validation.summary }}</div>
+  {% else %}
+  <div class="error"><strong>Invalid:</strong> {{ validation.error }}</div>
+  {% endif %}
+{% endif %}

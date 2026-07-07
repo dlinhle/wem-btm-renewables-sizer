@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Home — WEM Sizer{% endblock %}
+{% block content %}
+<h1>WEM BTM Renewables Sizer</h1>
+
+<div class="cards">
+  <div class="card function-card">
+    <h3>Size renewables</h3>
+    <p class="muted">Sweep solar + BESS configurations against a site load profile:
+    year-1 savings, 20-year NPV/IRR, developer PPA overlay, full HTML/PDF report.</p>
+    <div class="toolbar">
+      <a class="btn" href="/new/sizing">Single site</a>
+      <a class="btn btn-secondary" href="/new/sizing-batch">Batch (multiple sites)</a>
+    </div>
+  </div>
+  <div class="card function-card">
+    <h3>Optimise WP network tariff</h3>
+    <p class="muted">Find the cheapest eligible Western Power network tariff for an
+    interval-metered load — every candidate priced side by side.</p>
+    <div class="toolbar">
+      <a class="btn" href="/new/tariff">Single or batch</a>
+    </div>
+  </div>
+</div>
+
+<h2>Recent runs</h2>
+{% if recent %}
+<table>
+  <thead><tr><th>#</th><th>Name</th><th>Function</th><th>Kind</th><th>Status</th><th>Owner</th><th>Created</th></tr></thead>
+  <tbody>
+  {% for j in recent %}
+    <tr>
+      <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
+      <td><a href="/jobs/{{ j.id }}">{{ j.name }}</a></td>
+      <td>{{ 'Sizing' if j.function == 'sizing' else 'Tariff' }}</td>
+      <td>{{ j.kind }}</td>
+      <td><span class="badge {{ j.status }}">{{ j.status }}</span></td>
+      <td class="muted">{{ j.username }}</td>
+      <td class="muted">{{ j.created_at }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p><a href="/jobs">All runs →</a></p>
+{% else %}
+<p class="muted">No runs yet — start one above.</p>
+{% endif %}
+{% endblock %}

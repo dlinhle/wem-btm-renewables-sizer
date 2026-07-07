@@ -1,0 +1,14 @@
+.git
+.venv
+web_data
+inputs
+outputs
+batch_inputs
+batch_outputs
+tariff_select
+tests
+*.log
+*.txt
+__pycache__
+*.pyc
+.pytest_cache

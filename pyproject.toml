@@ -32,6 +32,16 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-asyncio>=0.23", "hypothesis>=6"]
+# Self-hosted web app: FastAPI + Jinja2 + HTMX, SQLite-backed. `highspy` is
+# the HiGHS solver backend linopy uses for `--dispatch lp`; declared here so
+# LP jobs can't fail at runtime inside worker processes.
+web = [
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+    "argon2-cffi>=23.1",
+    "highspy>=1.7",
+]
 # Optional acceleration: JIT-compiles the per-interval dispatch loop.
 # Brings each sweep cell from ~270 ms to ~100 ms after warmup. Install
 # via `pip install wem-solar-bess-optimiser[accel]`. The package still
@@ -43,13 +53,22 @@ wem-optimiser = "wem_solar_bess_optimiser.tui.app:main"
 wem-yaml-editor = "wem_solar_bess_optimiser.tui_yaml.app:main"
 wem-cost-stack = "wem_solar_bess_optimiser.tui_cost_stack.app:main"
 wem-sizer = "wem_solar_bess_optimiser.cli:main"
+wem-web = "wem_solar_bess_optimiser.web.app:main"
+wem-web-admin = "wem_solar_bess_optimiser.web.manage:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-wem_solar_bess_optimiser = ["data/*.yaml", "data/examples/*.yaml"]
+wem_solar_bess_optimiser = [
+    "data/*.yaml",
+    "data/examples/*.yaml",
+    "web/templates/*.html",
+    "web/templates/partials/*.html",
+    "web/static/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["slow: long-running end-to-end tests"]

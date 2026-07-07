@@ -40,6 +40,11 @@ from wem_solar_bess_optimiser.cost_stack.tariff_selection import (  # noqa: E402
     select_cheapest_tariff,
 )
 from wem_solar_bess_optimiser.domain.types import SiteStandingData  # noqa: E402
+from wem_solar_bess_optimiser.io.tariff_export import (  # noqa: E402
+    build_candidate_rows,
+    chosen_cost as _chosen_cost,
+    format_summary,
+)
 from wem_solar_bess_optimiser.utils.intervals import fy_end_for  # noqa: E402
 
 
@@ -135,63 +140,9 @@ def run_selection(inp: _Inputs) -> tuple[pd.Series, TariffSelectionResult]:
     return series, result
 
 
-def _chosen_cost(result: TariffSelectionResult) -> Optional[float]:
-    return next(
-        (c.annual_aud for c in result.candidates
-         if c.code == result.chosen and c.annual_aud is not None),
-        None,
-    )
-
-
-def build_candidate_rows(
-    result: TariffSelectionResult,
-) -> list[tuple[str, str, str, str]]:
-    """Return ``[(tariff, eligible, annual_$, note)]`` for the results table.
-
-    Priced candidates come first, cheapest → dearest, with the winner tagged.
-    Ineligible / un-priced candidates follow, each annotated with its reason.
-    """
-    priced = sorted(
-        (c for c in result.candidates if c.annual_aud is not None),
-        key=lambda c: c.annual_aud,
-    )
-    unpriced = [c for c in result.candidates if c.annual_aud is None]
-    rows: list[tuple[str, str, str, str]] = []
-    for c in priced:
-        note = "<- cheapest" if c.code == result.chosen else ""
-        rows.append((c.code, "yes", f"${c.annual_aud:,.0f}", note))
-    for c in unpriced:
-        rows.append((c.code, "yes" if c.eligible else "no", "—", c.reason))
-    return rows
-
-
-def format_summary(
-    series: pd.Series, result: TariffSelectionResult,
-) -> tuple[str, str]:
-    """Return ``(headline, detail)`` plain-text lines summarising the outcome."""
-    ls = result.load_summary
-    src = series.attrs.get("source_type", "?")
-    nmi = series.attrs.get("nmi")
-    days = (series.index.max() - series.index.min()).days + 1
-    cost = _chosen_cost(result)
-    if result.chosen and cost is not None:
-        headline = f"Cheapest eligible tariff: {result.chosen}  -  ${cost:,.0f}/yr"
-    elif result.chosen:
-        # `select_cheapest_tariff` returns its fallback code when nothing priced
-        # out; that tariff is NOT eligible here, so don't call it "cheapest".
-        headline = (
-            f"No eligible priced tariff; fallback {result.chosen} not costed "
-            "(check voltage / RT5-RT6 / demand thresholds)."
-        )
-    else:
-        headline = "No eligible priced tariff found (try disabling Energy-only)."
-    detail = (
-        f"{ls.annual_mwh:,.1f} MWh/yr, peak {ls.peak_kw:,.0f} kW "
-        f"({ls.peak_kva:,.0f} kVA), FY{result.fy_end}, {days:,} days, source {src}"
-    )
-    if nmi:
-        detail += f", NMI {nmi}"
-    return headline, detail
+# `build_candidate_rows`, `format_summary` and `_chosen_cost` moved to
+# wem_solar_bess_optimiser.io.tariff_export (imported above) so the web app,
+# CLI and this TUI share one implementation.
 
 
 def multi_nmi_note(series: pd.Series, chosen_nmi_field: str) -> str:

@@ -81,3 +81,6 @@ desktop.ini
 .pyright/
 .pyre/
 .pytype/
+
+# Web app state (SQLite DB, uploads, run outputs)
+web_data/
