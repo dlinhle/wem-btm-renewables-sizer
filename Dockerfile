@@ -4,7 +4,8 @@
 # solar_base_data/ relative to the repo root (four parents up from the module
 # file). A regular site-packages install would silently fall back to the
 # synthetic solar profile.
-FROM python:3.11-slim
+# 3.13 matches the dev venv; nemreader>=1.0 needs >=3.12.
+FROM python:3.13-slim
 
 WORKDIR /app
 
