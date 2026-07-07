@@ -148,8 +148,8 @@ ircr:
     unit: "$/MW/yr"
     escalation_rate_pct: 2.5
     by_cap_year_end:
-      2025: 155000.0
-      2026: 160000.0
+      2025: 240000.0
+      2026: 240000.0
   srcc_pct_cap:
     unit: "%"
     escalation_rate_pct: 0.0

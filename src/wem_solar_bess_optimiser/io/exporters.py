@@ -1793,6 +1793,18 @@ _MODAL_HTML_TEMPLATE = """
         <table class='summary' id='capex-breakdown-table'><thead></thead><tbody></tbody></table>
       </div>
 
+      <h4>Cost component breakdown (year 1)</h4>
+      <p class='note'>Baseline (no-system) vs with-system annual grid-import cost
+        by component, and the resulting saving. <b>IRCR (reserve capacity) is a
+        separate line from the Network (Western Power) tariff</b> — the battery
+        reduces both.</p>
+      <div class='table-scroll'>
+        <table class='summary' id='cost-component-table'>
+          <thead><tr><th>Component</th><th>Baseline</th><th>With system</th><th>Saving</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
       <h4>Annual cashflow model</h4>
       <p class='note' id='modal-xlsx-line'></p>
       <div class='table-scroll'>
@@ -2609,6 +2621,23 @@ _MODAL_SCRIPT = """
     return {head: head, body: body};
   }
 
+  function buildCostComponentBreakdown(cfg) {
+    var c = data.configs[cfg];
+    var baseline = c.baseline_breakdown_aud || {};
+    var withSys = c.with_system_breakdown_aud || {};
+    return COMPONENT_LABELS.map(function (pair) {
+      var key = pair[0], label = pair[1];
+      var b = baseline[key], w = withSys[key];
+      if (b === undefined && w === undefined) return '';
+      var saving = (b !== undefined && w !== undefined) ? (b - w) : null;
+      var cls = (key === 'total') ? " style='font-weight:700;background:#eff6ff;'" : '';
+      return '<tr' + cls + '><td>' + label + '</td>'
+        + '<td style="text-align:right;">' + fmtMoney(b) + '</td>'
+        + '<td style="text-align:right;">' + fmtMoney(w) + '</td>'
+        + '<td style="text-align:right;">' + fmtMoney(saving) + '</td></tr>';
+    }).join('');
+  }
+
   function openModal(cfg) {
     var c = data.configs[cfg];
     if (!c) return;
@@ -2618,6 +2647,8 @@ _MODAL_SCRIPT = """
     var cbTbl = document.getElementById('capex-breakdown-table');
     cbTbl.tHead.innerHTML = cb.head;
     cbTbl.tBodies[0].innerHTML = cb.body;
+    document.getElementById('cost-component-table').tBodies[0].innerHTML =
+      buildCostComponentBreakdown(cfg);
     var t = buildAnnualTable(cfg);
     var tbl = document.getElementById('modal-annual');
     tbl.tHead.innerHTML = t.head;
