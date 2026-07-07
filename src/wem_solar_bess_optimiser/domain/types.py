@@ -19,8 +19,10 @@ class SiteStandingData(BaseModel):
     customer_type: Literal["residential", "non-residential"] = "non-residential"
     current_tariff: str = "RT36"
     cmd_kVA: Optional[float] = None
-    dlf: float = 1.05
-    tlf: float = 1.00
+    # Display defaults (the cost calc uses losses.dlf_fy/tlf_fy). AEMO WEM
+    # 2026-27: DLF QRT2 = 1.047, TLF TUAV = 1.0146.
+    dlf: float = 1.047
+    tlf: float = 1.0146
     # Default 0.9 — used to estimate kVA from measured/derived kW when actual
     # kVA channel data is not supplied. Override per site when known.
     assumed_power_factor: float = 0.9

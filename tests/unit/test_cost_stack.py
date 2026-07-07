@@ -77,9 +77,10 @@ def test_dlf_toggle_increases_volumetric_only():
     inp2 = inp.model_copy(deep=True)
     inp2.losses.dlf_fy.by_fy_end = {k: 1.0 for k in inp2.losses.dlf_fy.by_fy_end}
     res_no = compute_cost_stack(load, site, inp2, tariff="RT5", include_network=False)
-    # Volumetric components should be 5% higher with DLF=1.05.
-    assert res_with.energy_aud == pytest.approx(res_no.energy_aud * 1.05, rel=1e-6)
-    assert res_with.lgc_aud == pytest.approx(res_no.lgc_aud * 1.05, rel=1e-6)
+    # Volumetric components scale by the DLF (TLF unchanged between the two runs).
+    dlf = inp.losses.dlf_fy.by_fy_end[2026]  # AEMO 2026-27 QRT2 = 1.047
+    assert res_with.energy_aud == pytest.approx(res_no.energy_aud * dlf, rel=1e-6)
+    assert res_with.lgc_aud == pytest.approx(res_no.lgc_aud * dlf, rel=1e-6)
     # IRCR is NOT loss-uplifted.
     assert res_with.ircr_aud == pytest.approx(res_no.ircr_aud, rel=1e-6)
 

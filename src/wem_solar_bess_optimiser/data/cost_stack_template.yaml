@@ -203,6 +203,9 @@ renewable_product:
 
 # ---------------------------------------------------------------------------
 # LOSS FACTORS — FY basis
+# AEMO WEM 2026-27 loss factors (effective 1-Jul-26):
+#   DLF QRT2 (Small Business)          = 1.0470
+#   TLF TUAV (Transmission Urban Avg)  = 1.0146
 # ---------------------------------------------------------------------------
 losses:
   apply_dlf_tlf_to_volumetric: true
@@ -210,16 +213,16 @@ losses:
     unit: "dimensionless"
     escalation_rate_pct: 0.0
     by_fy_end:
-      2026: 1.0500
-      2027: 1.0500
-      2028: 1.0500
+      2026: 1.0470
+      2027: 1.0470
+      2028: 1.0470
   tlf_fy:
     unit: "dimensionless"
     escalation_rate_pct: 0.0
     by_fy_end:
-      2026: 1.0000
-      2027: 1.0000
-      2028: 1.0000
+      2026: 1.0146
+      2027: 1.0146
+      2028: 1.0146
 
 # ---------------------------------------------------------------------------
 # SYSTEM STANDARD ASSUMPTIONS — solar + BESS physical model

@@ -1797,7 +1797,9 @@ _MODAL_HTML_TEMPLATE = """
       <p class='note'>Baseline (no-system) vs with-system annual grid-import cost
         by component, and the resulting saving. <b>IRCR (reserve capacity) is a
         separate line from the Network (Western Power) tariff</b> — the battery
-        reduces both.</p>
+        reduces both. Note the IRCR saving is a steady-state annual figure that
+        only takes effect from 1 October of the following hot season (see the
+        IRCR timing note below).</p>
       <div class='table-scroll'>
         <table class='summary' id='cost-component-table'>
           <thead><tr><th>Component</th><th>Baseline</th><th>With system</th><th>Saving</th></tr></thead>
@@ -1818,6 +1820,14 @@ _MODAL_HTML_TEMPLATE = """
         eligible Hot-Season weekday peak window. Annual cost = median MW ×
         TDL × Total × (1 + SRCC%) × RCP $/MW-year.
       </p>
+      <p class='note'>
+        <b>Timing:</b> IRCR is set by the demand measured during the hot season
+        (Dec–Mar) and is billed over the Capacity Year that runs 1 October –
+        30 September. So a BESS that shaves those hot-season peaks does not
+        reduce the bill within that summer — the IRCR cost saving only takes
+        effect from <b>1 October of the following hot season</b>, and the
+        year-1 saving shown here is the steady-state annual figure.
+      </p>
       <div id='ircr-breakdown'></div>
 
       <h4>Average daily load profile (year 1)</h4>
@@ -1833,7 +1843,7 @@ _MODAL_HTML_TEMPLATE = """
         Every 30-min interval in the selected month, plotted as a column chart.
         Pick a different month from the dropdown — the peak-demand month is loaded by default.
         <br>
-        <b>Renewable exported</b> (orange, below axis) is grid_export = max(0, solar + BESS discharge − load − BESS charge). With the default rule-based dispatch the BESS never discharges past the load deficit, so this series is effectively solar-only-to-grid; the formula does permit BESS-to-grid if dispatch ever produces it (e.g. under an LP with a positive FiT).
+        <b>Renewable exported/curtailed</b> (orange, below axis) is grid_export = max(0, solar + BESS discharge − load − BESS charge) — renewable energy not used on-site, whether exported to the grid or curtailed when export is capped. With the default rule-based dispatch the BESS never discharges past the load deficit, so this series is effectively solar-only-to-grid; the formula does permit BESS-to-grid if dispatch ever produces it (e.g. under an LP with a positive FiT).
       </p>
       <div class='month-controls'>
         <label for='month-select'>Month:</label>
@@ -2365,7 +2375,7 @@ _MODAL_SCRIPT = """
       {name: 'Renewable consumed onsite', kw: renewableConsumedKw, color: '#16a34a'},
     ];
     var withNeg = [
-      {name: 'Renewable exported', kw: exportKw, color: '#f97316', negative: true},
+      {name: 'Renewable exported/curtailed', kw: exportKw, color: '#f97316', negative: true},
     ];
     withDiv.innerHTML = svgStackedBarChart(withPos, withNeg, {
       title: 'With solar + BESS — stacked, export below zero',
@@ -2814,8 +2824,9 @@ _MODAL_SCRIPT = """
        - hover: each <rect> carries data-year + data-value; tooltip handled in JS
        opts: {title, posColor, negColor, width, height, tooltipId}            */
     opts = opts || {};
+    var hasOverlay = !!(opts.overlayLine && opts.overlayLine.values && opts.overlayLine.values.length);
     var w = opts.width || 920, h = opts.height || 260;
-    var ml = 64, mr = 18, mt = 30, mb = 38;
+    var ml = 64, mr = hasOverlay ? 68 : 18, mt = 30, mb = 38;
     var iw = w - ml - mr, ih = h - mt - mb;
     var n = values.length;
     if (!n) return '<p class="note">No cashflow data.</p>';
@@ -2882,6 +2893,58 @@ _MODAL_SCRIPT = """
              + "' text-anchor='middle' font-size='9.5' fill='#475569'>Y" + k + "</text>";
     }
 
+    // ---- Optional cumulative line on a secondary (right) axis ----
+    var overlayEls = '';
+    if (hasOverlay) {
+      var ov = opts.overlayLine;
+      var ovColor = ov.color || '#b45309';
+      var ovVals = ov.values;
+      var oMax = 0, oMin = 0;
+      for (var oi = 0; oi < ovVals.length; oi++) {
+        var ovv = ovVals[oi] || 0;
+        if (ovv > oMax) oMax = ovv;
+        if (ovv < oMin) oMin = ovv;
+      }
+      var oNiceMax = _niceCeil(oMax);
+      var oNiceMin = -_niceCeil(-oMin);
+      if (oNiceMax === 0 && oNiceMin === 0) { oNiceMax = 1; }
+      var oSpan = oNiceMax - oNiceMin;
+      if (oSpan <= 0) oSpan = 1;
+      var y2 = function (val) { return mt + (oNiceMax - val) / oSpan * ih; };
+      // Right-axis tick labels (aligned to the 5 left gridlines) in the line colour.
+      var rax = '';
+      for (var rt = 0; rt <= nTicks; rt++) {
+        var rval = oNiceMax - oSpan * (rt / nTicks);
+        var ry = mt + ih * (rt / nTicks);
+        rax += "<text x='" + (ml + iw + 8) + "' y='" + (ry + 3) + "' text-anchor='start' "
+             + "font-size='10' fill='" + ovColor + "'>" + fmtMoney(rval) + "</text>";
+      }
+      // Dashed secondary-zero line marks the payback crossing.
+      var oz = y2(0);
+      rax += "<line x1='" + ml + "' y1='" + oz.toFixed(2) + "' x2='" + (ml + iw)
+           + "' y2='" + oz.toFixed(2) + "' stroke='" + ovColor
+           + "' stroke-width='1' stroke-dasharray='4 3' opacity='0.45'/>";
+      // Polyline + dots through the cumulative values at each bar centre.
+      var pts = [], dots = '';
+      for (var pi = 0; pi < ovVals.length; pi++) {
+        var px = ml + pi * slot + slot / 2;
+        var py = y2(ovVals[pi] || 0);
+        pts.push(px.toFixed(2) + ',' + py.toFixed(2));
+        dots += "<circle cx='" + px.toFixed(2) + "' cy='" + py.toFixed(2)
+              + "' r='2.4' fill='" + ovColor + "'><title>Year " + pi + ": "
+              + fmtMoney(ovVals[pi] || 0) + " (cumulative)</title></circle>";
+      }
+      var poly = "<polyline points='" + pts.join(' ') + "' fill='none' stroke='"
+               + ovColor + "' stroke-width='2'/>";
+      // Legend chip for the line.
+      var lgx = ml + iw - 168, lgy = 12;
+      var legend = "<line x1='" + lgx + "' y1='" + lgy + "' x2='" + (lgx + 18)
+                 + "' y2='" + lgy + "' stroke='" + ovColor + "' stroke-width='2'/>"
+                 + "<text x='" + (lgx + 22) + "' y='" + (lgy + 3) + "' font-size='10' fill='"
+                 + ovColor + "'>" + (ov.label || 'Cumulative') + "</text>";
+      overlayEls = rax + poly + dots + legend;
+    }
+
     var titleEl = opts.title
       ? "<text x='" + (ml + iw / 2) + "' y='18' text-anchor='middle' "
         + "font-size='12' font-weight='600' fill='#1e293b'>" + opts.title + "</text>"
@@ -2889,8 +2952,13 @@ _MODAL_SCRIPT = """
 
     return "<svg viewBox='0 0 " + w + " " + h + "' xmlns='http://www.w3.org/2000/svg' "
          + "preserveAspectRatio='xMidYMid meet' style='width:100%; height:auto;'>"
-         + titleEl + grid + bars + labels
+         + titleEl + grid + bars + labels + overlayEls
          + "</svg>";
+  }
+
+  function cumulative(arr) {
+    var s = 0;
+    return (arr || []).map(function (v) { s += (v || 0); return s; });
   }
 
   function drawCashflowBars(divId, cf, opts) {
@@ -3002,6 +3070,10 @@ _MODAL_SCRIPT = """
     drawCashflowBars('developer-investor-chart', pp.investor_project_cashflows, {
       title: 'Developer Project cashflow (post-fees, pre-debt)',
       posColor: '#0f766e', negColor: '#b91c1c',
+      overlayLine: {
+        values: cumulative(pp.investor_project_cashflows),
+        color: '#b45309', label: 'Cumulative project CF',
+      },
     });
     // Debt is "negative" from the borrower's perspective each year of the tenor.
     var debtForChart = pp.debt_service_cashflows.map(function (v) { return -v; });
@@ -3012,6 +3084,10 @@ _MODAL_SCRIPT = """
     drawCashflowBars('developer-equity-chart', pp.equity_cashflows, {
       title: 'Equity cashflow (post-fees, post-debt-service)',
       posColor: '#0f766e', negColor: '#b91c1c',
+      overlayLine: {
+        values: cumulative(pp.equity_cashflows),
+        color: '#b45309', label: 'Cumulative equity',
+      },
     });
 
     // Tables.
