@@ -33,8 +33,8 @@ def test_energy_tou_window_classification():
     e = energy_cost_series(load, inp)
     # Peak window: 08:00-22:00 weekdays (WA C&I retail convention).
     # Off-peak everywhere else. See cost_stack_template.yaml.
-    peak_rate = 180.0  # $/MWh FY26
-    off_rate = 75.0
+    peak_rate = 122.1  # $/MWh FY26 (12.21 c/kWh, peak == off-peak)
+    off_rate = 122.1
     idx = load.index
     is_peak = (idx.dayofweek < 5) & (idx.hour >= 8) & (idx.hour < 22)
     # FY transitions: idx may span multiple FYs; pick only FY26 intervals.
@@ -50,9 +50,9 @@ def test_lgc_calendar_year():
     inp = load_cost_stack(TEMPLATE)
     load = _flat_load(12, 10.0)
     lgc = lgc_cost_series(load, inp)
-    # CY2025 portion: rate = 16.67% × $2 = $0.3334/MWh
+    # CY2025 portion: rate = 16.67% × $6.50 = $1.08355/MWh
     cy25 = load.index.year == 2025
-    expected_25 = float(load[cy25].sum()) * 0.1667 * 2.0 / 1000.0
+    expected_25 = float(load[cy25].sum()) * 0.1667 * 6.50 / 1000.0
     got_25 = float(lgc[cy25].sum())
     assert got_25 == pytest.approx(expected_25, rel=1e-6)
 

@@ -284,12 +284,14 @@ class FinanceConfig(BaseModel):
     opex_solar_per_kw_year: float = 15.0
     opex_bess_per_kwh_year: float = 8.0
     opex_escalation_pct: float = 2.5        # general CPI on opex
-    # Small-scale capex discounts (see §7.5A). Threshold-gated: applied only to
-    # solar systems strictly <100 kW and BESS strictly <100 kWh.
-    # Both default to non-zero values reflecting current scheme rates; user-overridable.
-    # Set to 0.0 to disable. Phases out in CY equal to stc.phaseout_year.
+    # Small-scale capex discounts (see §7.5A). Solar is threshold-gated: applied
+    # only to systems strictly <100 kW, flat $/kW, phasing out in CY equal to
+    # stc.phaseout_year. BESS follows the CER Cheaper Home Batteries Program
+    # tapered STC deeming schedule (see §7.5A / optimiser/finance.py); the
+    # FinanceConfig field is the assumed STC certificate price used to value the
+    # earned certificates. Set to 0.0 to disable.
     solar_stc_discount_per_kw: float = 250.0     # $/kW DC for solar systems <100 kW ($0.25/W)
-    bess_stc_discount_per_kwh: float = 300.0     # $/kWh for BESS systems <100 kWh
+    bess_stc_price_per_certificate: float = 37.0 # $/STC; BESS rebate = earned STCs × this
     base_fy_end: int = 2026                 # all real $ in inputs are denominated as of this FY
 
 # Export pricing (feed-in) lives in the cost-stack YAML as a separate FY series.
@@ -1375,21 +1377,26 @@ def small_scale_solar_discount(solar_dc_kw: float, project_start_cy: int, financ
         return 0.0
     return finance.solar_stc_discount_per_kw * solar_dc_kw
 
-def small_scale_bess_discount(bess_energy_kwh: float, project_start_cy: int, finance: FinanceConfig, stc: STCConfig) -> float:
-    """Return $ discount applied to BESS capex at year 0."""
-    if bess_energy_kwh >= 100.0:
-        return 0.0
-    if project_start_cy >= stc.phaseout_year:
-        return 0.0
-    return finance.bess_stc_discount_per_kwh * bess_energy_kwh
+def small_scale_bess_discount(bess_energy_kwh, install_year, install_month, stc_price, phaseout_cy) -> float:
+    """BESS STC rebate at year 0 — CER Cheaper Home Batteries Program.
+
+    STCs = floor(effective_kwh × factor); rebate = STCs × stc_price.
+    `factor` is the deeming rate for the install period (9.3 in 2025 → 6.8 from
+    1 May 2026 → 2.1 by end-2030, then 0 at/after phaseout_cy). `effective_kwh`
+    is tapered by capacity band from 1 May 2026 (0-14 @100%, 14-28 @60%,
+    28-50 @15%), else flat on the first 50 kWh. Systems > 100 kWh earn $0.
+    """
+    ...
 ```
 
-**Defaults:**
-- `solar_stc_discount_per_kw = 250.0` (=$0.25/W) for solar systems **strictly <100 kW DC**
-- `bess_stc_discount_per_kwh = 300.0` for BESS systems **strictly <100 kWh**
-- Both go to 0 in CY2031 and beyond (synchronised with `stc.phaseout_year`).
+**Solar defaults (unchanged):**
+- `solar_stc_discount_per_kw = 250.0` (=$0.25/W) for solar systems **strictly <100 kW DC**, a **hard cliff at 100 kW**. A 99 kW PV system receives $24,750 ($250 × 99); a 100 kW PV system receives $0. Goes to 0 in CY2031+ (synchronised with `stc.phaseout_year`).
 
-Both are **hard cliffs at 100 kW / 100 kWh**, not phased thresholds. A 99 kW PV system receives $24,750 ($250 × 99); a 100 kW PV system receives $0. Same for BESS at 100 kWh.
+**BESS STC rebate (CER Cheaper Home Batteries Program):**
+- `bess_stc_price_per_certificate = 37.0` ($/STC), user-overridable.
+- Deeming factor declines by install date; tapered capacity bands (14/28/50 kWh) apply from 1 May 2026. Certificates are whole (floored). Rebate is **held flat from 50→100 kWh** (bands cap at 50 kWh of eligible capacity) and is **$0 above 100 kWh**. Goes to $0 for installs in/after `stc.phaseout_year` (scheme ends after 2030).
+- Worked example: a 50 kWh battery installed July 2026 (factor 6.8) earns `floor(14×6.8 + 14×6.8×0.6 + 22×6.8×0.15) = floor(174.76) = 174` STCs → $6,438 at $37/STC.
+- Boundary: 100 kWh **inclusive** still earns the rebate; strictly above 100 kWh is $0 (unlike the solar strict-<100 cliff).
 
 **TUI implications for the sweep heatmap:**
 - The (solar_kw, bess_kwh) heatmap will show a **discontinuity** at solar_kw = 100 and bess_kwh = 100 because of the cliff.
@@ -1397,7 +1404,7 @@ Both are **hard cliffs at 100 kW / 100 kWh**, not phased thresholds. A 99 kW PV 
 - In the ranked results table, when a configuration is just-below threshold (e.g. 95–99 kW solar, 95–99 kWh BESS), show a "*Eligible for small-scale STC discount*" badge.
 - When a configuration is just-above the threshold (e.g. 100–105 kW solar), display a hint: "*Sizing at 99 kW would qualify for $X STC discount, reducing capex by Y%.*" — this is the kind of nudge that genuinely changes designs.
 
-**Why "strictly <100", not "≤100":** the regulatory definitions for small-scale systems use a strict less-than. A 100.000 kW system is a "large-scale" system for SRES purposes. We follow the regulatory boundary exactly. The implementing agent must not use `<=` here.
+**Why "strictly <100" for solar, not "≤100":** the regulatory definition for small-scale *solar* uses a strict less-than. A 100.000 kW system is a "large-scale" system for SRES purposes. We follow the regulatory boundary exactly — the implementing agent must not use `<=` for solar. (BESS uses the CER battery eligibility boundary instead: **≤100 kWh inclusive** earns the rebate, strictly above 100 kWh earns $0.)
 
 #### 7.5A.3 Total capex at year 0
 

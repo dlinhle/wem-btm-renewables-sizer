@@ -57,3 +57,35 @@ def test_lp_one_day_known_optimum():
     lp_cost = float((res.grid_import_kwh * price).sum())
     rule_cost = float((rule.grid_import_kwh * price).sum())
     assert lp_cost <= rule_cost + 1e-6
+
+
+def test_lp_ircr_incentive_shaves_peak_window():
+    """The IRCR sum-of-top-K penalty must make the LP discharge to shave the
+    IRCR-setting peak-window imports — even under a flat energy price where
+    plain arbitrage gives the battery no reason to cycle."""
+    # Two Hot-Season (January) weeks, weekday 17:00–19:00 = 25 kWh spike.
+    idx = pd.date_range("2026-01-05", "2026-01-17", freq="30min", inclusive="left")
+    mod = idx.hour * 60 + idx.minute
+    peak = np.asarray((mod >= 17 * 60) & (mod < 19 * 60) & (idx.dayofweek < 5))
+    load = pd.Series(np.where(peak, 25.0, 5.0), index=idx)
+    solar = pd.Series(0.0, index=idx)
+    price = pd.Series(0.12, index=idx)  # flat — no energy-arbitrage signal
+    cfg = BESSConfig(
+        power_kw=50.0, energy_kwh=100.0, soc_min=0.0, soc_max=1.0,
+        initial_soc=0.0, export_allowed=False, allow_grid_charge=True,
+    )
+
+    def top12_median(res):
+        gi = res.grid_import_kwh.values[peak]
+        return float(np.median(np.sort(gi)[::-1][:12]))
+
+    off = dispatch_lp(load, solar, cfg, marginal_price_per_kwh=price)
+    on = dispatch_lp(
+        load, solar, cfg, marginal_price_per_kwh=price,
+        ircr_price_per_kwh=41.5, ircr_eligible=peak, ircr_top_k=12,
+    )
+    # Without the incentive the flat price leaves the peaks untouched.
+    assert top12_median(off) == pytest.approx(25.0, rel=1e-3)
+    # With it, the battery charges off-peak and discharges to shave the peaks.
+    assert top12_median(on) < 0.5 * top12_median(off)
+    assert float(on.discharge_kwh.sum()) > float(off.discharge_kwh.sum())

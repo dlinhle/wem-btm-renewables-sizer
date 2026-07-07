@@ -344,7 +344,6 @@ def _make_no_system_config(
         capex_breakdown={
             "capex_solar": 0.0,
             "capex_bess_energy": 0.0,
-            "capex_bess_power": 0.0,
             "capex_bos": 0.0,
             "discount_solar": 0.0,
             "discount_bess": 0.0,

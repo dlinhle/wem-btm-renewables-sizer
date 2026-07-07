@@ -159,7 +159,7 @@ def run_batch(
     yaml_path: Path = DEFAULT_COST_STACK_YAML,
     voltage: str = "LV",
     power_factor: float = 0.9,
-    dispatch: str = "rule",
+    dispatch: str = "lp",
     exclude_demand_tariffs: bool = False,
     include_rt5_rt6: bool = True,
     workers: int = 1,
@@ -169,6 +169,10 @@ def run_batch(
     refine_top_n: int = 10,
     refine_window_steps: int = 1,
     per_cell_tariff: bool = True,
+    grid_import_cost_multiplier: float = 1.0,
+    capex_bess_per_kwh: Optional[float] = None,
+    stc_install_year: Optional[int] = None,
+    stc_install_month: Optional[int] = None,
     progress=lambda *a, **kw: None,
 ) -> BatchResult:
     """Run the sizing pipeline over every project subfolder in ``batch_inputs``.
@@ -227,6 +231,10 @@ def run_batch(
                 refine_top_n=refine_top_n,
                 refine_window_steps=refine_window_steps,
                 per_cell_tariff=per_cell_tariff,
+                grid_import_cost_multiplier=grid_import_cost_multiplier,
+                capex_bess_per_kwh=capex_bess_per_kwh,
+                stc_install_year=stc_install_year,
+                stc_install_month=stc_install_month,
                 progress=progress,
             )
             sorted_configs = sorted(sw.configs, key=lambda c: -c.npv_aud)

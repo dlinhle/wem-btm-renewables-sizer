@@ -33,6 +33,24 @@ from .api import (
 from .batch import run_batch
 
 
+def _parse_stc_install_date(args: argparse.Namespace) -> tuple[Any, Any]:
+    """Parse ``--stc-install-date YYYY-MM`` into ``(year, month)`` or ``(None, None)``.
+
+    ``None`` means "use the default" (six months from today), resolved downstream.
+    """
+    raw = getattr(args, "stc_install_date", None)
+    if not raw:
+        return None, None
+    try:
+        year_s, month_s = str(raw).split("-", 1)
+        year, month = int(year_s), int(month_s)
+        if not 1 <= month <= 12:
+            raise ValueError
+    except ValueError:
+        raise ValueError(f"--stc-install-date must be YYYY-MM, got {raw!r}")
+    return year, month
+
+
 def _to_jsonable(obj: Any) -> Any:
     """Best-effort coercion of any structure into JSON-safe primitives."""
     if obj is None or isinstance(obj, (bool, int, float, str)):
@@ -105,6 +123,7 @@ def _cmd_size(args: argparse.Namespace) -> int:
         load = load_profile(args.load, nmi=args.nmi)
         out_dir = Path(args.output_dir) if args.output_dir else None
         progress_cb = lambda stage, msg: print(f"[{stage}] {msg}", file=sys.stderr, flush=True)
+        _stc_install_year, _stc_install_month = _parse_stc_install_date(args)
         summary = run_sizing_sweep(
             load,
             solar_kw_range=tuple(args.solar_kw_range),
@@ -130,6 +149,15 @@ def _cmd_size(args: argparse.Namespace) -> int:
             refine_top_n=int(getattr(args, "refine_top_n", 10)),
             refine_window_steps=int(getattr(args, "refine_window_steps", 1)),
             per_cell_tariff=not bool(getattr(args, "no_per_cell_tariff", False)),
+            grid_import_cost_multiplier=float(
+                getattr(args, "grid_import_cost_multiplier", 1.0) or 1.0
+            ),
+            capex_bess_per_kwh=(
+                float(getattr(args, "capex_bess_per_kwh", None))
+                if getattr(args, "capex_bess_per_kwh", None) is not None else None
+            ),
+            stc_install_year=_stc_install_year,
+            stc_install_month=_stc_install_month,
             progress=progress_cb,
         )
         _emit(summary)
@@ -220,7 +248,12 @@ def _build_parser() -> argparse.ArgumentParser:
                     metavar=("MIN", "MAX", "STEP"), default=[0.0, 500.0, 50.0])
     pz.add_argument("--bess-kwh-range", nargs=3, type=float,
                     metavar=("MIN", "MAX", "STEP"), default=[0.0, 500.0, 50.0])
-    pz.add_argument("--dispatch", default="rule", choices=["rule", "lp"])
+    pz.add_argument(
+        "--dispatch", default="lp", choices=["rule", "lp"],
+        help="BESS dispatch model. 'lp' (default) is a perfect-foresight LP "
+             "that shaves the IRCR-setting peak-window imports (the dominant "
+             "BESS value driver); 'rule' is the faster heuristic reserve.",
+    )
     pz.add_argument("--output-dir", default=None,
                     help="if given, write CSV/HTML/PDF + calendar_map.csv here")
     pz.add_argument(
@@ -285,6 +318,25 @@ def _build_parser() -> argparse.ArgumentParser:
              "Use this flag to lock every cell to the project-level "
              "baseline-optimal tariff instead.",
     )
+    pz.add_argument(
+        "--grid-import-cost-multiplier", type=float, default=1.0,
+        help="Sensitivity scalar applied to every grid-import cost stack "
+             "component (energy, network, IRCR, ESS, market fees, LGC, STC, "
+             "renewable product, losses uplift). Export revenue is NOT scaled. "
+             "Baseline and with-system bills use the same multiplier so savings "
+             "stay apples-to-apples. Default 1.0 (no stress). Use 1.30 for "
+             "+30%%, 0.70 for -30%%, etc.",
+    )
+    pz.add_argument(
+        "--capex-bess-per-kwh", type=float, default=None,
+        help="Flat override for BESS energy capex ($/kWh). Default uses the "
+             "size-tiered schedule ($1000/kWh at or below 400 kWh, $800/kWh above).",
+    )
+    pz.add_argument(
+        "--stc-install-date", default=None, metavar="YYYY-MM",
+        help="Assumed BESS install month, which sets the CER STC deeming factor. "
+             "Default is six months from today.",
+    )
     pz.set_defaults(func=_cmd_size)
 
     pa = sub.add_parser("anomaly-check", help="run plausibility checks on the full pipeline")
@@ -303,7 +355,13 @@ def _build_parser() -> argparse.ArgumentParser:
                     metavar=("MIN", "MAX", "STEP"), default=[0.0, 500.0, 50.0])
     pb.add_argument("--bess-kwh-range", nargs=3, type=float,
                     metavar=("MIN", "MAX", "STEP"), default=[0.0, 500.0, 50.0])
-    pb.add_argument("--dispatch", default="rule", choices=["rule", "lp"])
+    pb.add_argument(
+        "--dispatch", default="lp", choices=["rule", "lp"],
+        help="BESS dispatch model for every project. 'lp' (default) is a "
+             "perfect-foresight LP that shaves the IRCR-setting peak-window "
+             "imports (the dominant BESS value driver); 'rule' is the faster "
+             "heuristic reserve.",
+    )
     pb.add_argument("--voltage", default="LV", choices=["LV", "HV"])
     pb.add_argument(
         "--power-factor", type=float, default=0.9,
@@ -343,6 +401,24 @@ def _build_parser() -> argparse.ArgumentParser:
              "is on by default — each sized cell re-picks its own cheapest "
              "tariff on the residual grid_import.",
     )
+    pb.add_argument(
+        "--grid-import-cost-multiplier", type=float, default=1.0,
+        help="Sensitivity scalar applied to every project's grid-import cost "
+             "stack components (energy, network, IRCR, ESS, market fees, LGC, "
+             "STC, renewable product, losses uplift). Export revenue is NOT "
+             "scaled. Baseline and with-system bills use the same multiplier "
+             "so savings stay apples-to-apples. Default 1.0 (no stress). Use "
+             "1.30 for +30%%, 0.70 for -30%%, etc.",
+    )
+    pb.add_argument(
+        "--capex-bess-per-kwh", type=float, default=None,
+        help="Override BESS energy capex ($/kWh) across the batch.",
+    )
+    pb.add_argument(
+        "--stc-install-date", default=None, metavar="YYYY-MM",
+        help="Assumed BESS install month for every project, which sets the CER "
+             "STC deeming factor. Default is six months from today.",
+    )
     pb.set_defaults(func=_cmd_batch)
 
     return ap
@@ -353,6 +429,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         batch_inputs = Path(args.batch_inputs).resolve()
         batch_outputs = Path(args.batch_outputs).resolve()
         batch_outputs.mkdir(parents=True, exist_ok=True)
+        _stc_install_year, _stc_install_month = _parse_stc_install_date(args)
         result = run_batch(
             batch_inputs=batch_inputs,
             batch_outputs=batch_outputs,
@@ -372,6 +449,15 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             refine_top_n=int(getattr(args, "refine_top_n", 10)),
             refine_window_steps=int(getattr(args, "refine_window_steps", 1)),
             per_cell_tariff=not bool(getattr(args, "no_per_cell_tariff", False)),
+            grid_import_cost_multiplier=float(
+                getattr(args, "grid_import_cost_multiplier", 1.0) or 1.0
+            ),
+            capex_bess_per_kwh=(
+                float(getattr(args, "capex_bess_per_kwh", None))
+                if getattr(args, "capex_bess_per_kwh", None) is not None else None
+            ),
+            stc_install_year=_stc_install_year,
+            stc_install_month=_stc_install_month,
             progress=lambda stage, msg: print(f"[{stage}] {msg}", file=sys.stderr, flush=True),
         )
     except Exception as exc:  # noqa: BLE001

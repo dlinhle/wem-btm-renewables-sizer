@@ -35,6 +35,7 @@ from .io.exporters import (
 )
 from .io.nem12 import net_from_nmi, parse_nem12
 from .io.timeseries import check_coverage, load_csv as _load_csv, select_most_recent_12_months
+from .optimiser.finance import default_stc_install_date
 from .optimiser.sweep import run_sweep as _run_sweep
 from .optimiser.year1 import evaluate_year1 as _evaluate_year1
 from .solar.profile import (
@@ -389,7 +390,7 @@ def run_sizing_sweep(
     yaml_path: str | Path = DEFAULT_COST_STACK_YAML,
     voltage: Literal["LV", "HV"] = "LV",
     power_factor: float = 0.9,
-    sizing_dispatch: Literal["rule", "lp"] = "rule",
+    sizing_dispatch: Literal["rule", "lp"] = "lp",
     project_start: Optional[pd.Timestamp] = None,
     output_dir: Optional[Path] = None,
     exclude_demand_tariffs: bool = False,
@@ -406,6 +407,10 @@ def run_sizing_sweep(
     refine_top_n: int = 10,
     refine_window_steps: int = 1,
     per_cell_tariff: bool = True,
+    grid_import_cost_multiplier: float = 1.0,
+    capex_bess_per_kwh: Optional[float] = None,
+    stc_install_year: Optional[int] = None,
+    stc_install_month: Optional[int] = None,
     progress=None,
 ) -> SweepSummary:
     """Run a sweep over ``(solar_kw, bess_kwh)`` and return JSON-friendly results.
@@ -442,6 +447,13 @@ def run_sizing_sweep(
         tni="WMUR", voltage=voltage, assumed_power_factor=power_factor,
     )
     cost_inputs = load_cost_stack(yaml_path)
+    # Apply the sensitivity multiplier on a copy so we don't mutate the
+    # shared loader output (CostStackInputs is a pydantic model; .copy()
+    # gives a shallow clone that's safe to set fields on).
+    if grid_import_cost_multiplier is not None and float(grid_import_cost_multiplier) != 1.0:
+        cost_inputs = cost_inputs.model_copy(
+            update={"grid_import_cost_multiplier": float(grid_import_cost_multiplier)}
+        )
     sel: Optional[TariffSelectionResult] = None
     if tariff is None:
         sel = _select_cheapest_tariff(
@@ -522,7 +534,16 @@ def run_sizing_sweep(
         refine_top_n=refine_top_n,
         refine_window_steps=refine_window_steps,
     )
-    fin = FinanceConfig(project_life_years=project_life_years)
+    fin_kwargs: dict[str, Any] = {"project_life_years": project_life_years}
+    if capex_bess_per_kwh is not None:
+        fin_kwargs["capex_bess_per_kwh"] = float(capex_bess_per_kwh)
+    # Pin the BESS STC install date (defaults to today + lead time) so the
+    # deeming factor used is deterministic within the run and recorded in the
+    # exported assumptions.
+    _install_y, _install_m = default_stc_install_date()
+    fin_kwargs["stc_install_year"] = int(stc_install_year) if stc_install_year is not None else _install_y
+    fin_kwargs["stc_install_month"] = int(stc_install_month) if stc_install_month is not None else _install_m
+    fin = FinanceConfig(**fin_kwargs)
     ts_kwargs = {
         "exclude_demand_tariffs": exclude_demand_tariffs,
         "include_rt5_rt6": include_rt5_rt6,

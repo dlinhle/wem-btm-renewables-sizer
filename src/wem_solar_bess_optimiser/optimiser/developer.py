@@ -67,6 +67,7 @@ class PPAPricePoint:
     equity_cashflows: list[float] = field(default_factory=list)
     ppa_revenue_by_year: list[float] = field(default_factory=list)
     amc_by_year: list[float] = field(default_factory=list)
+    rooftop_rent_by_year: list[float] = field(default_factory=list)
     sinking_fund_contribution_by_year: list[float] = field(default_factory=list)
     sinking_fund_balance_by_year: list[float] = field(default_factory=list)
     replacement_gross_capex_by_year: list[float] = field(default_factory=list)
@@ -91,6 +92,14 @@ class DeveloperAnalysis:
     feasible: bool
     ppa_min_per_kwh: Optional[float]
     ppa_max_per_kwh: Optional[float]
+    # PPA floor (equity-IRR-target price) computed WITHOUT the rooftop rental,
+    # for side-by-side comparison. ``ppa_min_per_kwh`` above is the primary
+    # value and INCLUDES the rental cost when it is enabled.
+    ppa_min_per_kwh_no_rent: Optional[float] = None
+    # Rooftop rental disclosure (year-1 figures; escalates thereafter).
+    rooftop_rent_year1_aud: float = 0.0
+    rooftop_rent_rate_per_kwp: float = 0.0
+    rooftop_absorption_pct: float = 0.0
     price_points: list[PPAPricePoint] = field(default_factory=list)
     debt_schedule: Optional[DebtSchedule] = None
     replacement_years: list[int] = field(default_factory=list)
@@ -285,6 +294,67 @@ def _amc_by_year(
     return [base * (1.0 + esc) ** y for y in range(n_years)]
 
 
+def _interp_rental_rate(scale: dict[float, float], absorption_pct: float) -> float:
+    """Piecewise-linear licence rate ($/kWp/yr) for a solar absorption ratio (%).
+
+    ``scale`` maps absorption% -> $/kWp/yr. Rates between tabulated points are
+    linearly interpolated; below the lowest / above the highest tabulated
+    absorption the rate clamps to that endpoint.
+    """
+    if not scale:
+        return 0.0
+    pts = sorted(scale.items())
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    if absorption_pct <= xs[0]:
+        return ys[0]
+    if absorption_pct >= xs[-1]:
+        return ys[-1]
+    for i in range(1, len(xs)):
+        if absorption_pct <= xs[i]:
+            x0, x1, y0, y1 = xs[i - 1], xs[i], ys[i - 1], ys[i]
+            t = (absorption_pct - x0) / (x1 - x0) if x1 > x0 else 0.0
+            return y0 + t * (y1 - y0)
+    return ys[-1]
+
+
+@dataclass
+class RooftopRent:
+    """Year-1 rooftop rental the developer pays the landowner, plus detail."""
+    by_year: list[float]
+    year1_aud: float
+    rate_per_kwp: float
+    absorption_pct: float
+    solar_kwp: float
+
+
+def _rooftop_rent(cfg, dev: DeveloperConfig, finance: FinanceConfig) -> RooftopRent:
+    """Compute the CPI-escalated rooftop rental schedule for one config.
+
+    Rate = sliding-scale licence rate ($/kWp/yr) on the year-1 solar absorption
+    ratio (self-consumed solar / solar generation), applied to installed solar
+    DC (kWp) and escalated at ``rooftop_rental_escalation_pct`` across the
+    project life. Solar-only / no-solar configs with zero generation pay $0.
+    """
+    n_years = finance.project_life_years
+    if not getattr(dev, "rooftop_rental_enabled", False):
+        return RooftopRent([0.0] * n_years, 0.0, 0.0, 0.0, 0.0)
+    # Real ConfigFullResult.year1 always carries these; guard defensively so a
+    # config with no solar data (e.g. the baseline no-system cell) pays $0.
+    solar = getattr(cfg.year1, "solar", None)
+    solar_kwp = float(getattr(solar, "dc_kw", 0.0) or 0.0) if solar is not None else 0.0
+    gen = float(getattr(cfg.year1, "annual_solar_generation_kwh", 0.0) or 0.0)
+    self_c = float(getattr(cfg.year1, "annual_solar_self_consumption_kwh", 0.0) or 0.0)
+    if solar_kwp < 1.0 or gen <= 1e-9:
+        return RooftopRent([0.0] * n_years, 0.0, 0.0, 0.0, solar_kwp)
+    absorption_pct = 100.0 * self_c / gen
+    rate = _interp_rental_rate(dev.rooftop_rental_scale_by_absorption_pct, absorption_pct)
+    rent_y1 = rate * solar_kwp
+    esc = dev.rooftop_rental_escalation_pct / 100.0
+    by_year = [rent_y1 * (1.0 + esc) ** y for y in range(n_years)]
+    return RooftopRent(by_year, rent_y1, rate, absorption_pct, solar_kwp)
+
+
 def _build_price_point(
     ppa_price: float,
     *,
@@ -295,6 +365,7 @@ def _build_price_point(
     debt_sched: DebtSchedule,
     replacements: dict[int, float],
     renewable_kwh_by_year: list[float],
+    rooftop_rent_by_year: Optional[list[float]] = None,
 ) -> PPAPricePoint:
     capex = float(cfg.capex_aud)
     n_years = finance.project_life_years
@@ -304,6 +375,7 @@ def _build_price_point(
 
     ppa_rev = _ppa_revenue_by_year(ppa_price, renewable_kwh_by_year, dev.ppa_escalation_pct)
     amc = _amc_by_year(capex, dev.amc_pct_of_capex_per_year, finance.opex_escalation_pct, n_years)
+    rent = list(rooftop_rent_by_year) if rooftop_rent_by_year else [0.0] * n_years
 
     # Sinking-fund contributions: spread evenly across the battery-life
     # window ending at each replacement so equity CF stays positive in
@@ -320,7 +392,7 @@ def _build_price_point(
     # so no separate deduction is needed in the cashflow.
     inv_cf: list[float] = [-(capex + dev_fee)]
     for y in range(n_years):
-        cf = ppa_rev[y] - cfg.opex_by_year[y] - amc[y] - sf_contrib[y]
+        cf = ppa_rev[y] - cfg.opex_by_year[y] - amc[y] - sf_contrib[y] - rent[y]
         if (y + 1) in replacements:
             cf -= shortfall.get(y + 1, 0.0)
         inv_cf.append(cf)
@@ -375,6 +447,7 @@ def _build_price_point(
         equity_cashflows=eq_cf,
         ppa_revenue_by_year=ppa_rev,
         amc_by_year=amc,
+        rooftop_rent_by_year=rent,
         sinking_fund_contribution_by_year=sf_contrib,
         sinking_fund_balance_by_year=sf_balance,
         replacement_gross_capex_by_year=[
@@ -414,6 +487,7 @@ def _equity_irr_at(
     debt_sched: DebtSchedule,
     replacements: dict[int, float],
     renewable_kwh_by_year: list[float],
+    rooftop_rent_by_year: Optional[list[float]] = None,
 ) -> Optional[float]:
     pp = _build_price_point(
         ppa_price,
@@ -424,6 +498,7 @@ def _equity_irr_at(
         debt_sched=debt_sched,
         replacements=replacements,
         renewable_kwh_by_year=renewable_kwh_by_year,
+        rooftop_rent_by_year=rooftop_rent_by_year,
     )
     return pp.equity_irr_pct
 
@@ -438,6 +513,7 @@ def _ppa_min_for_irr_target(
     debt_sched: DebtSchedule,
     replacements: dict[int, float],
     renewable_kwh_by_year: list[float],
+    rooftop_rent_by_year: Optional[list[float]] = None,
     lo: float = 0.0001,
     hi: float = 5.0,
     iters: int = 64,
@@ -453,11 +529,13 @@ def _ppa_min_for_irr_target(
         lo, cfg=cfg, dev=dev, finance=finance, project_start=project_start,
         debt_sched=debt_sched, replacements=replacements,
         renewable_kwh_by_year=renewable_kwh_by_year,
+        rooftop_rent_by_year=rooftop_rent_by_year,
     )
     irr_hi = _equity_irr_at(
         hi, cfg=cfg, dev=dev, finance=finance, project_start=project_start,
         debt_sched=debt_sched, replacements=replacements,
         renewable_kwh_by_year=renewable_kwh_by_year,
+        rooftop_rent_by_year=rooftop_rent_by_year,
     )
     # Below threshold even at hi: target unreachable inside the bracket.
     if irr_hi is None or irr_hi < target_pct - tol_pct:
@@ -472,6 +550,7 @@ def _ppa_min_for_irr_target(
             m, cfg=cfg, dev=dev, finance=finance, project_start=project_start,
             debt_sched=debt_sched, replacements=replacements,
             renewable_kwh_by_year=renewable_kwh_by_year,
+            rooftop_rent_by_year=rooftop_rent_by_year,
         )
         if irr_m is None or irr_m < target_pct:
             a = m
@@ -519,6 +598,17 @@ def compute_developer_analysis(
     debt = capex * dev.ltc_pct / 100.0
     debt_sched = _amortising_debt_schedule(debt, dev.debt_rate_pct, dev.debt_tenor_years, n_years)
 
+    # Rooftop rental (developer -> landowner). A real operating cost that
+    # lowers equity CF, so it raises the equity-IRR-floor PPA. We keep the
+    # rent detail on every return path for disclosure.
+    rent = _rooftop_rent(cfg, dev, finance)
+    if rent.year1_aud > 0.0:
+        notes.append(
+            f"Rooftop rental: {rent.absorption_pct:.1f}% solar absorption -> "
+            f"${rent.rate_per_kwp:.2f}/kWp/yr x {rent.solar_kwp:.0f} kWp = "
+            f"${rent.year1_aud:,.0f}/yr (year 1, CPI-indexed)."
+        )
+
     year1_savings = float(cfg.year1.savings_year1)
     year1_renewable = renewable_kwh_by_year[0] if renewable_kwh_by_year else 0.0
     ppa_max = _ppa_max_for_customer_savings(year1_savings, year1_renewable)
@@ -526,50 +616,107 @@ def compute_developer_analysis(
         notes.append("No positive year-1 customer savings — no PPA price yields a non-negative customer position.")
         return DeveloperAnalysis(
             feasible=False, ppa_min_per_kwh=None, ppa_max_per_kwh=None,
+            rooftop_rent_year1_aud=rent.year1_aud,
+            rooftop_rent_rate_per_kwp=rent.rate_per_kwp,
+            rooftop_absorption_pct=rent.absorption_pct,
             debt_schedule=debt_sched, replacement_years=sorted(replacements),
             replacement_capex_by_replacement_year=replacements, notes=notes,
         )
 
     # ppa_min: bisect against equity IRR target on [0, ppa_max_search_ceiling]
     # where ceiling is some headroom above ppa_max in case bisection wants to
-    # confirm infeasibility cleanly.
+    # confirm infeasibility cleanly. Rent lifts the floor, so search with a
+    # ceiling generous enough to still bracket the with-rent solution.
+    hi = max(ppa_max * 2.0, 1.0) + max(rent.rate_per_kwp, 0.0)  # headroom for rent
     ppa_min = _ppa_min_for_irr_target(
         dev.min_equity_irr_pct,
         cfg=cfg, dev=dev, finance=finance, project_start=project_start,
         debt_sched=debt_sched, replacements=replacements,
         renewable_kwh_by_year=renewable_kwh_by_year,
-        lo=0.0001, hi=max(ppa_max * 2.0, 1.0),
+        rooftop_rent_by_year=rent.by_year,
+        lo=0.0001, hi=hi,
+    )
+    # Comparison floor WITHOUT the rooftop rental — same bisection, zero rent.
+    ppa_min_no_rent = _ppa_min_for_irr_target(
+        dev.min_equity_irr_pct,
+        cfg=cfg, dev=dev, finance=finance, project_start=project_start,
+        debt_sched=debt_sched, replacements=replacements,
+        renewable_kwh_by_year=renewable_kwh_by_year,
+        rooftop_rent_by_year=None,
+        lo=0.0001, hi=hi,
     )
 
     if ppa_min is None:
         notes.append(
-            f"No PPA price up to ${max(ppa_max * 2.0, 1.0):.2f}/kWh achieves the equity IRR floor "
-            f"({dev.min_equity_irr_pct:.1f}%). Sensitivity is empty."
+            f"No PPA price up to ${hi:.2f}/kWh achieves the equity IRR floor "
+            f"({dev.min_equity_irr_pct:.1f}%) once rooftop rental is included. "
+            f"Sensitivity is empty."
         )
         return DeveloperAnalysis(
             feasible=False, ppa_min_per_kwh=None, ppa_max_per_kwh=float(ppa_max),
+            ppa_min_per_kwh_no_rent=ppa_min_no_rent,
+            rooftop_rent_year1_aud=rent.year1_aud,
+            rooftop_rent_rate_per_kwp=rent.rate_per_kwp,
+            rooftop_absorption_pct=rent.absorption_pct,
             debt_schedule=debt_sched, replacement_years=sorted(replacements),
             replacement_capex_by_replacement_year=replacements, notes=notes,
         )
     if ppa_min > ppa_max + 1e-6:
         notes.append(
-            f"Equity-IRR-floor PPA (${ppa_min:.4f}/kWh) exceeds customer-savings-cap PPA "
-            f"(${ppa_max:.4f}/kWh). No price satisfies both constraints."
+            f"Equity-IRR-floor PPA with rental (${ppa_min:.4f}/kWh) exceeds "
+            f"customer-savings-cap PPA (${ppa_max:.4f}/kWh). No price satisfies "
+            f"both constraints. (Floor without rental: "
+            f"${ppa_min_no_rent:.4f}/kWh.)" if ppa_min_no_rent is not None else
+            f"Equity-IRR-floor PPA with rental (${ppa_min:.4f}/kWh) exceeds "
+            f"customer-savings-cap PPA (${ppa_max:.4f}/kWh)."
         )
         return DeveloperAnalysis(
             feasible=False, ppa_min_per_kwh=float(ppa_min), ppa_max_per_kwh=float(ppa_max),
+            ppa_min_per_kwh_no_rent=ppa_min_no_rent,
+            rooftop_rent_year1_aud=rent.year1_aud,
+            rooftop_rent_rate_per_kwp=rent.rate_per_kwp,
+            rooftop_absorption_pct=rent.absorption_pct,
             debt_schedule=debt_sched, replacement_years=sorted(replacements),
             replacement_capex_by_replacement_year=replacements, notes=notes,
         )
 
-    n_points = max(2, int(dev.ppa_sensitivity_points))
-    prices = np.linspace(ppa_min, ppa_max, n_points)
+    # Sample the PPA sensitivity with the EXACT bracket bounds as the first and
+    # last points; interior points snap to the $0.0025/kWh lattice. This keeps
+    # ppa_min (equity-IRR floor) and ppa_max (customer-savings cap) exact — the
+    # end rows read as "just clears the hurdle" and "customer breaks even" — while
+    # the interior prices are clean, evenly spaced multiples of the step. No gap
+    # exceeds the step, and at least ppa_sensitivity_points samples are taken.
+    step = float(getattr(dev, "ppa_sensitivity_max_step_per_kwh", 0.0025) or 0.0)
+    if step <= 0.0:
+        step = 0.0025
+    eps = 1e-9
+    first_interior = np.ceil(ppa_min / step) * step
+    last_interior = np.floor(ppa_max / step) * step
+    interior: list[float] = []
+    if last_interior >= first_interior - eps:
+        k = int(round((last_interior - first_interior) / step)) + 1
+        interior = [
+            float(round(v / step) * step)
+            for v in (first_interior + step * np.arange(k))
+        ]
+    # Keep only interior points strictly inside the bracket so the exact
+    # endpoints are never duplicated by a coincident lattice point.
+    interior = [p for p in interior if ppa_min + eps < p < ppa_max - eps]
+    prices_list = [float(ppa_min)] + interior + [float(ppa_max)]
+    # Floor: if the bracket is too narrow to reach the minimum sample count on
+    # the lattice, fall back to an even split between the exact bounds (interior
+    # then no longer on the lattice, but the floor is honoured).
+    floor_n = max(2, int(dev.ppa_sensitivity_points))
+    if len(prices_list) < floor_n:
+        prices_list = [float(v) for v in np.linspace(ppa_min, ppa_max, floor_n)]
+    prices = np.array(prices_list, dtype=float)
     price_points = [
         _build_price_point(
             float(p),
             cfg=cfg, dev=dev, finance=finance, project_start=project_start,
             debt_sched=debt_sched, replacements=replacements,
             renewable_kwh_by_year=renewable_kwh_by_year,
+            rooftop_rent_by_year=rent.by_year,
         )
         for p in prices
     ]
@@ -577,6 +724,10 @@ def compute_developer_analysis(
         feasible=True,
         ppa_min_per_kwh=float(ppa_min),
         ppa_max_per_kwh=float(ppa_max),
+        ppa_min_per_kwh_no_rent=ppa_min_no_rent,
+        rooftop_rent_year1_aud=rent.year1_aud,
+        rooftop_rent_rate_per_kwp=rent.rate_per_kwp,
+        rooftop_absorption_pct=rent.absorption_pct,
         price_points=price_points,
         debt_schedule=debt_sched,
         replacement_years=sorted(replacements),

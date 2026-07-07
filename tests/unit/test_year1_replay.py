@@ -60,31 +60,55 @@ def test_zero_system_savings_zero():
 
 def test_capex_with_stc_discounts():
     """SPEC §7.5A.5 acceptance cases."""
-    finance = FinanceConfig()
+    # Pin the BESS install date (July 2026 → CER factor 6.8, tapered).
+    finance = FinanceConfig(stc_install_year=2026, stc_install_month=7)
     solar_50 = SolarConfig(dc_kw=50.0, inverter_kw=40.0, profile_source="user_csv")
     bess_50 = BESSConfig(power_kw=25.0, energy_kwh=50.0)
-    # CY 2025 — before phaseout
-    capex, br = compute_capex_year0(finance, solar_50, bess_50, project_start_cy=2025, stc_phaseout_cy=2031)
-    # Expected solar discount: 50 × 250 = $12,500
+    capex, br = compute_capex_year0(
+        finance, solar_50, bess_50, project_start_cy=2026, stc_phaseout_cy=2031,
+    )
+    # Solar discount unchanged: 50 × 250 = $12,500
     assert br["discount_solar"] == pytest.approx(-12_500, rel=1e-6)
-    # Expected BESS discount: 50 × 300 = $15,000
-    assert br["discount_bess"] == pytest.approx(-15_000, rel=1e-6)
+    # BESS rebate: floor(14×6.8 + 14×6.8×0.6 + 22×6.8×0.15) = 174 STCs × $37 = $6,438
+    assert br["discount_bess"] == pytest.approx(-6_438, rel=1e-6)
 
 
-def test_capex_strict_100kw_cliff():
-    # 100 kW solar → no discount
-    assert small_scale_solar_discount(100.0, 2025, 250.0, 2031) == 0.0
+def test_capex_100kw_inclusive_cliff():
+    # SRES rebate applies *at* 100 kW (inclusive); only strictly above earns $0.
+    # 100 kW solar → discount applies (100 × 250 = $25,000)
+    assert small_scale_solar_discount(100.0, 2025, 250.0, 2031) == pytest.approx(25_000)
     # 99.99 kW → discount applies
     assert small_scale_solar_discount(99.99, 2025, 250.0, 2031) == pytest.approx(99.99 * 250)
-    # 100 kWh BESS → no discount
-    assert small_scale_bess_discount(100.0, 2025, 300.0, 2031) == 0.0
-    # 50 kWh → $15,000
-    assert small_scale_bess_discount(50.0, 2025, 300.0, 2031) == pytest.approx(15_000)
+    # Strictly above 100 kW → no discount
+    assert small_scale_solar_discount(100.01, 2025, 250.0, 2031) == 0.0
+
+
+def test_bess_stc_cer_tapered():
+    """CER Cheaper Home Batteries tapered rebate (BESS only), install 2026-07.
+
+    factor 6.8; effective kWh caps at 25.7 for C ≥ 50, so the rebate is held
+    flat from 50→100 kWh and drops to $0 above 100 kWh.
+    """
+    def d(kwh):
+        return small_scale_bess_discount(kwh, 2026, 7, 37.0, 2031)
+
+    # 50 kWh worked example: floor(25.7 × 6.8) = 174 STCs × $37 = $6,438
+    assert d(50.0) == pytest.approx(6_438)
+    # Held flat across 50→100 kWh (bands cap at 50 kWh eligible capacity).
+    assert d(75.0) == pytest.approx(6_438)
+    assert d(100.0) == pytest.approx(6_438)  # 100 kWh inclusive still eligible
+    # Strictly above 100 kWh → ineligible, $0.
+    assert d(100.01) == 0.0
+    assert d(150.0) == 0.0
+    # Below 14 kWh: fully weighted. 10 kWh → floor(10 × 6.8) = 68 × $37 = $2,516
+    assert d(10.0) == pytest.approx(2_516)
 
 
 def test_phaseout_zero_discount():
     assert small_scale_solar_discount(50.0, 2031, 250.0, 2031) == 0.0
-    assert small_scale_bess_discount(50.0, 2032, 300.0, 2031) == 0.0
+    # BESS install in/after phaseout year earns no certificates.
+    assert small_scale_bess_discount(50.0, 2032, 7, 37.0, 2031) == 0.0
+    assert small_scale_bess_discount(50.0, 2031, 1, 37.0, 2031) == 0.0
 
 
 def test_project_life_replay_runs():

@@ -37,9 +37,10 @@ energy:
         unit: "$/MWh"
         escalation_rate_pct: 2.5
         by_fy_end:
-          2026: 180.0
-          2027: 188.0
-          2028: 195.0
+          # 12.21 c/kWh ex-GST, excl loss factor (peak == off-peak).
+          2026: 122.1
+          2027: 122.1
+          2028: 122.1
     - name: "off-peak"
       start_hhmm: "00:00"
       end_hhmm: "24:00"
@@ -48,9 +49,10 @@ energy:
         unit: "$/MWh"
         escalation_rate_pct: 2.5
         by_fy_end:
-          2026: 75.0
-          2027: 77.0
-          2028: 79.0
+          # 12.21 c/kWh ex-GST, excl loss factor (peak == off-peak).
+          2026: 122.1
+          2027: 122.1
+          2028: 122.1
 
 # ---------------------------------------------------------------------------
 # EXPORT PRICING (feed-in) — FY basis, $/MWh. Default $0.
@@ -83,12 +85,12 @@ lgc:
     unit: "$/certificate"
     escalation_rate_pct: 0.0
     by_cy:
-      2025: 2.0
-      2026: 2.0
-      2027: 2.0
-      2028: 2.0
-      2029: 2.0
-      2030: 2.0
+      2025: 6.50
+      2026: 6.50
+      2027: 6.50
+      2028: 6.50
+      2029: 6.50
+      2030: 6.50
       2031: 0.0
 
 # ---------------------------------------------------------------------------
@@ -130,18 +132,18 @@ ircr:
     unit: "dimensionless"
     escalation_rate_pct: 0.0
     by_cap_year_end:
-      2025: 1.0000   # PLACEHOLDER — REPLACE
-      2026: 1.0000
-      2027: 1.0000
-      2028: 1.0000
+      2025: 1.2547
+      2026: 1.2547
+      2027: 1.2547
+      2028: 1.2547
   total_ratio_cap:
     unit: "dimensionless"
     escalation_rate_pct: 0.0
     by_cap_year_end:
-      2025: 1.0000   # PLACEHOLDER — REPLACE
-      2026: 1.0000
-      2027: 1.0000
-      2028: 1.0000
+      2025: 0.9848
+      2026: 0.9848
+      2027: 0.9848
+      2028: 0.9848
   rcp_dollars_per_mw_year_cap:
     unit: "$/MW/yr"
     escalation_rate_pct: 2.5
@@ -190,13 +192,14 @@ market_fees:
 # ---------------------------------------------------------------------------
 renewable_product:
   mode: "premium_all_imports"
+  # GreenPower cost assumption: $0.00575/kWh = $5.75/MWh, held flat (no CPI).
   premium_per_mwh_fy:
     unit: "$/MWh"
-    escalation_rate_pct: 2.5
+    escalation_rate_pct: 0.0
     by_fy_end:
-      2026: 12.0
-      2027: 12.5
-      2028: 13.0
+      2026: 5.75
+      2027: 5.75
+      2028: 5.75
 
 # ---------------------------------------------------------------------------
 # LOSS FACTORS — FY basis
@@ -252,11 +255,28 @@ developer:
   battery_life_years: 10                     # replace every N years while project runs
   salvage_value_pct: 0.0                     # of replacement-year $/kWh
   ltc_pct: 50.0                              # debt / capex
-  debt_rate_pct: 8.0                         # all-in annual P+I rate
-  debt_tenor_years: 10                       # constant P+I; zero thereafter
+  debt_rate_pct: 8.5                         # all-in annual P+I rate (PPA finance rate)
+  debt_tenor_years: 7                        # constant P+I; zero thereafter
   min_equity_irr_pct: 11.0                   # floor for ppa_min search
   ppa_escalation_pct: 2.5                    # nominal $/kWh growth p.a. (CPI)
-  ppa_sensitivity_points: 11                 # inclusive of min and max
+  ppa_sensitivity_points: 4                  # inclusive of min and max (a floor)
+  ppa_sensitivity_max_step_per_kwh: 0.0025   # cap on adjacent price-point spacing
+  # Rooftop rental (licence fee) the developer pays the landowner, in $/kWp of
+  # installed solar DC per year. The rate is a sliding scale on the year-1 solar
+  # absorption ratio (self-consumed solar / solar generation), CPI-indexed, and
+  # paid across the whole project life. Rates between tabulated points are
+  # linearly interpolated; outside the table they clamp to the nearest endpoint.
+  rooftop_rental_enabled: true
+  rooftop_rental_escalation_pct: 2.5         # CPI index on the licence rate
+  rooftop_rental_scale_by_absorption_pct:    # absorption % -> $/kWp/yr (year 1)
+    65.0: 42.7
+    70.0: 47.5
+    75.0: 52.4
+    80.0: 57.2
+    85.0: 62.0
+    90.0: 66.9
+    95.0: 71.7
+    100.0: 76.5
   # Nominal $/kWh-storage forecasts for battery replacement capex (already
   # in nominal AUD — no further escalation applied). The sizer looks up the
   # rate at the CY containing the start of each replacement year. Beyond

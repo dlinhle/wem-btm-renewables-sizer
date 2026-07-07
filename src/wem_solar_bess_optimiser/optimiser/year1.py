@@ -6,12 +6,14 @@ from dataclasses import dataclass, field
 
 from typing import Literal, Optional
 
+import numpy as np
 import pandas as pd
 
 from ..bess.dispatch_lp import dispatch_lp
 from ..bess.dispatch_rule import dispatch_rule
 from ..cost_stack.stack import compute_cost_stack
 from ..cost_stack.tariff_selection import select_cheapest_tariff
+from ..utils.intervals import cap_year_end_series, resolve_rate
 from ..domain.types import (
     BESSConfig,
     CostStackInputs,
@@ -60,6 +62,50 @@ class Year1Result:
     ircr_breakdown: dict = field(default_factory=dict)
 
 
+def _ircr_lp_signal(load_index: pd.DatetimeIndex, ircr_cfg):
+    """IRCR peak-shave signal for the LP dispatch.
+
+    Mirrors ``ircr_window_proxy_per_interval_cost``: the IRCR charge is set by
+    the median of the top-K grid-import intervals in the Hot-Season (Dec–Mar)
+    weekday peak window. Returns ``(eligible_mask, marginal_price_per_kwh,
+    top_k)`` where the price is the marginal capacity value of shaving 1 kWh
+    off the top-K in-window imports:
+
+        cost      = median(top-K MW) × TDL × Total × (1 + SRCC%) × RCP
+        median    ≈ mean(top-K MW) = sum(top-K MW) / K   (peaks shave flat)
+        MW        = kWh × 2 / 1000
+        ⇒ d(cost)/d(sum top-K kWh) = K_factor × (2/1000) / K
+
+    Rates are resolved at the cap-year covering the most eligible intervals
+    (year-1 dispatch spans a single Hot Season, so one cap-year dominates).
+    """
+    idx = load_index
+    start = ircr_cfg.window_proxy_override_start_hour or "17:00"
+    end = ircr_cfg.window_proxy_override_end_hour or "19:00"
+    sm = int(start.split(":")[0]) * 60 + int(start.split(":")[1])
+    em = int(end.split(":")[0]) * 60 + int(end.split(":")[1])
+    mod = idx.hour.values * 60 + idx.minute.values
+    in_window = (mod >= sm) & (mod < em)
+    is_weekday = idx.dayofweek.values < 5
+    is_hot = (idx.month.values == 12) | (idx.month.values <= 3)
+    eligible = in_window & is_weekday & is_hot
+    top_k = int(ircr_cfg.window_proxy_top_n)
+    if not eligible.any():
+        return eligible, 0.0, top_k
+    # Cap-year covering the most eligible intervals sets the rates.
+    cap_year = cap_year_end_series(idx).values[eligible]
+    vals, counts = np.unique(cap_year, return_counts=True)
+    c_int = int(vals[int(np.argmax(counts))])
+    tdl = resolve_rate(ircr_cfg.tdl_ratio_cap, c_int)
+    total = resolve_rate(ircr_cfg.total_ratio_cap, c_int)
+    rcp = resolve_rate(ircr_cfg.rcp_dollars_per_mw_year_cap, c_int)
+    srcc = resolve_rate(ircr_cfg.srcc_pct_cap, c_int)
+    k_eff = min(top_k, int(eligible.sum()))
+    k_factor = tdl * total * (1.0 + srcc / 100.0) * rcp  # $/MW-year
+    lam = k_factor * (2.0 / 1000.0) / k_eff if k_eff > 0 else 0.0
+    return eligible, float(lam), top_k
+
+
 def evaluate_year1(
     solar: SolarConfig,
     bess: BESSConfig,
@@ -68,7 +114,7 @@ def evaluate_year1(
     site: SiteStandingData,
     cost_inputs: CostStackInputs,
     tariff: str,
-    dispatch: Literal["rule", "lp"] = "rule",
+    dispatch: Literal["rule", "lp"] = "lp",
     config_id: str = "cfg",
     pf: float = 0.9,
     auto_pick_scenario_tariff: bool = False,
@@ -127,7 +173,17 @@ def evaluate_year1(
             ircr_window_end_hhmm=ircr_cfg.window_proxy_override_end_hour or "19:00",
         )
     else:
-        d = dispatch_lp(year1_load, solar_ac, bess, marginal_price_per_kwh=price_per_kwh)
+        # Give the LP the same IRCR incentive the rule dispatch has: penalise
+        # the sum of the top-K in-window peak imports at the marginal capacity
+        # value, so the battery discharges to shave the IRCR-setting peaks.
+        ircr_elig, ircr_lam, ircr_k = _ircr_lp_signal(year1_load.index, cost_inputs.ircr)
+        d = dispatch_lp(
+            year1_load, solar_ac, bess,
+            marginal_price_per_kwh=price_per_kwh,
+            ircr_price_per_kwh=ircr_lam,
+            ircr_eligible=ircr_elig,
+            ircr_top_k=ircr_k,
+        )
     # Pick the scenario tariff. With per-cell selection on we re-cost the
     # residual import series under whichever eligible tariff prices it
     # cheapest — the customer would switch onto that tariff post-install.

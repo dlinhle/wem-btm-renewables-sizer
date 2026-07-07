@@ -143,7 +143,7 @@ def load_cost_stack(
     dev: DeveloperConfig | None = None
     if raw.get("developer"):
         dv = raw["developer"]
-        dev = DeveloperConfig(
+        dev_kwargs: dict[str, Any] = dict(
             enabled=bool(dv.get("enabled", True)),
             dev_fee_pct_of_capex=float(dv.get("dev_fee_pct_of_capex", 5.0)),
             amc_pct_of_capex_per_year=float(dv.get("amc_pct_of_capex_per_year", 2.0)),
@@ -154,9 +154,22 @@ def load_cost_stack(
             debt_tenor_years=int(dv.get("debt_tenor_years", 10)),
             min_equity_irr_pct=float(dv.get("min_equity_irr_pct", 11.0)),
             ppa_escalation_pct=float(dv.get("ppa_escalation_pct", 2.5)),
-            ppa_sensitivity_points=int(dv.get("ppa_sensitivity_points", 11)),
+            ppa_sensitivity_points=int(dv.get("ppa_sensitivity_points", 4)),
+            ppa_sensitivity_max_step_per_kwh=float(
+                dv.get("ppa_sensitivity_max_step_per_kwh", 0.0025)
+            ),
+            rooftop_rental_enabled=bool(dv.get("rooftop_rental_enabled", True)),
+            rooftop_rental_escalation_pct=float(dv.get("rooftop_rental_escalation_pct", 2.5)),
             bess_replacement_cost_per_kwh_cy=_cy(dv["bess_replacement_cost_per_kwh_cy"]),
         )
+        # Only override the model's default sliding scale when the YAML
+        # actually supplies one (keys parse as floats: absorption% -> $/kWp/yr).
+        _scale = dv.get("rooftop_rental_scale_by_absorption_pct") or {}
+        if _scale:
+            dev_kwargs["rooftop_rental_scale_by_absorption_pct"] = {
+                float(k): float(v) for k, v in _scale.items()
+            }
+        dev = DeveloperConfig(**dev_kwargs)
     inputs = CostStackInputs(
         energy_pricing=energy,
         export_pricing=export_pricing,

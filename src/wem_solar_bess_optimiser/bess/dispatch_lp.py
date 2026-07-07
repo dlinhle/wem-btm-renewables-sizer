@@ -14,11 +14,22 @@ def dispatch_lp(
     cfg: BESSConfig,
     marginal_price_per_kwh: pd.Series,
     export_price_per_kwh: pd.Series | None = None,
+    ircr_price_per_kwh: float = 0.0,
+    ircr_eligible: "np.ndarray | None" = None,
+    ircr_top_k: int = 12,
 ) -> DispatchResult:
     """Solve a single-year LP for BESS dispatch.
 
     Decision variables (per interval): c (charge AC), d (discharge AC), g (grid import),
     x (grid export), s (SoC). Constraints per SPEC §6.4.
+
+    IRCR peak-shave incentive (``ircr_*`` args): the real IRCR charge is driven
+    by the *median of the top-K* grid-import intervals inside the Hot-Season
+    weekday peak window — a capacity charge the energy-only objective is blind
+    to. ``ircr_eligible`` is a bool mask over the load index marking those
+    eligible intervals; ``ircr_price_per_kwh`` is the marginal capacity value
+    ($/kWh) applied to the sum of the top-``ircr_top_k`` eligible imports. Left
+    at the defaults (price 0), the LP behaves exactly as before.
     """
     import linopy
 
@@ -94,9 +105,36 @@ def dispatch_lp(
     # Small tie-breaker (well below any real $/kWh) so the solver picks the
     # minimum-volume solution among equally-priced optima.
     tie_breaker = 1e-7
-    m.add_objective(
-        (p_series * g - e_series * x + tie_breaker * (g + x + c + d)).sum()
-    )
+    obj = (p_series * g - e_series * x + tie_breaker * (g + x + c + d)).sum()
+
+    # IRCR peak-shave incentive. The IRCR charge is set by the median of the
+    # top-K in-window grid imports; we penalise the *sum of the top-K* eligible
+    # imports as a convex, LP-representable surrogate:
+    #   sum_of_topK(g) = min_tau ( K·tau + Σ_t max(g_t − tau, 0) )
+    # priced at the marginal capacity value ircr_price_per_kwh. This gives the
+    # LP a reason to discharge into those peaks — the dominant BESS value
+    # driver — which the energy-only objective ignored. u_t is pinned to 0
+    # outside the eligible window; tau (the K-th-largest threshold) and the
+    # eligible u_t are the only extra variables.
+    if (
+        ircr_price_per_kwh > 0.0
+        and ircr_eligible is not None
+        and bool(np.asarray(ircr_eligible).any())
+    ):
+        elig = np.asarray(ircr_eligible, dtype=bool)
+        elig_pos = np.where(elig)[0]
+        k_eff = int(min(ircr_top_k, len(elig_pos)))
+        if k_eff > 0:
+            u_upper = pd.Series(np.where(elig, np.inf, 0.0), index=t_coords)
+            u = m.add_variables(lower=0.0, upper=u_upper, coords=[t_coords], name="ircr_u")
+            tau = m.add_variables(lower=0.0, name="ircr_tau")
+            m.add_constraints(
+                u.isel(t=elig_pos) - g.isel(t=elig_pos) + tau >= 0,
+                name="ircr_topk",
+            )
+            obj = obj + ircr_price_per_kwh * (k_eff * tau + u.isel(t=elig_pos).sum())
+
+    m.add_objective(obj)
 
     m.solve(solver_name="highs")
 

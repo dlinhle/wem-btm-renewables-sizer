@@ -34,7 +34,7 @@ def _make_dev_cfg(**overrides) -> DeveloperConfig:
         debt_tenor_years=10,
         min_equity_irr_pct=11.0,
         ppa_escalation_pct=2.5,
-        ppa_sensitivity_points=11,
+        ppa_sensitivity_points=4,
         bess_replacement_cost_per_kwh_cy=CYRateSeries(
             unit="$/kWh",
             escalation_rate_pct=1.5,
@@ -59,16 +59,22 @@ def _make_synth_cfg(
     renewable_y1: float = 600_000.0,    # kWh/yr supplied by solar+BESS to load
     n_years: int = 25,
     npv_aud: float = 100_000.0,
+    solar_kwp: float = 0.0,             # 0 -> no solar fields (zero rooftop rent)
+    solar_generation_kwh: float = 0.0,
+    solar_self_consumption_kwh: float = 0.0,
 ):
     """Construct a minimal stand-in for ConfigFullResult that the stage-2
     module reads from. Only the fields it touches are populated."""
     bess = SimpleNamespace(energy_kwh=bess_kwh)
     year1 = SimpleNamespace(
         bess=bess,
+        solar=SimpleNamespace(dc_kw=solar_kwp),
         savings_year1=year1_savings,
         baseline_cost_year1=baseline_y1,
         with_system_cost_year1=with_system_y1,
         renewable_product_cost_year1=1_200.0,
+        annual_solar_generation_kwh=solar_generation_kwh,
+        annual_solar_self_consumption_kwh=solar_self_consumption_kwh,
     )
     annual_kpi_by_year = [
         SimpleNamespace(renewable_supplied_kwh=renewable_y1 * (0.995 ** y))
@@ -233,11 +239,22 @@ def test_compute_developer_analysis_happy_path():
     assert res.ppa_min_per_kwh is not None
     assert res.ppa_max_per_kwh is not None
     assert res.ppa_min_per_kwh <= res.ppa_max_per_kwh
-    assert len(res.price_points) == 11
-    # Ppa_max row should give ~0 year-1 customer savings.
+    # Sensitivity grid: exact bracket bounds at the ends, interior on the
+    # $0.0025/kWh lattice, no gap exceeding the step, at least the floor of 4.
+    prices = [p.ppa_price_per_kwh for p in res.price_points]
+    assert len(prices) >= 4
+    step = dev.ppa_sensitivity_max_step_per_kwh
+    assert prices[0] == pytest.approx(res.ppa_min_per_kwh, abs=1e-12)   # exact min
+    assert prices[-1] == pytest.approx(res.ppa_max_per_kwh, abs=1e-12)  # exact max
+    for p in prices[1:-1]:
+        assert p / step == pytest.approx(round(p / step), abs=1e-6)     # interior on lattice
+    diffs = [b - a for a, b in zip(prices, prices[1:])]
+    assert min(diffs) > 0                        # strictly increasing
+    assert max(diffs) <= step + 1e-9             # no gap exceeds the step
+    # Ppa_max row (exact) gives ~0 year-1 customer savings.
     last = res.price_points[-1]
     assert last.year1_customer_savings_aud == pytest.approx(0.0, abs=1.0)
-    # Ppa_min row should give equity IRR at (or just above) the 11% floor.
+    # Ppa_min row (exact) gives equity IRR at (or just above) the floor.
     first = res.price_points[0]
     assert first.equity_irr_pct is not None
     assert first.equity_irr_pct >= dev.min_equity_irr_pct - 0.5
@@ -270,6 +287,48 @@ def test_compute_developer_analysis_infeasible_when_min_above_max():
     assert not res.feasible
     assert res.price_points == []
     assert res.notes  # explains why
+
+
+def test_rooftop_rent_raises_ppa_floor_and_reports_detail():
+    """Rooftop rental is a real developer opex, so the equity-IRR-floor PPA
+    with rent must exceed the floor without it, and the rent detail must be
+    surfaced (rate from the sliding scale on year-1 solar absorption)."""
+    # 150 kWp array, 144 MWh generated, 108 MWh self-consumed -> 75% absorption
+    # -> $52.4/kWp/yr on the default scale -> ~$7,860/yr year-1 rent (small
+    # enough that the bracket stays feasible against the synth cfg's savings).
+    cfg = _make_synth_cfg(
+        solar_kwp=150.0,
+        solar_generation_kwh=144_000.0,
+        solar_self_consumption_kwh=108_000.0,
+    )
+    dev = _make_dev_cfg()
+    fin = _make_finance(project_life_years=25)
+    res = compute_developer_analysis(cfg, pd.Timestamp("2026-07-01"), dev, fin)
+    assert res.feasible
+    assert res.rooftop_absorption_pct == pytest.approx(75.0, abs=1e-6)
+    assert res.rooftop_rent_rate_per_kwp == pytest.approx(52.4, abs=1e-6)
+    assert res.rooftop_rent_year1_aud == pytest.approx(52.4 * 150.0, abs=1.0)
+    # With rent the developer needs more PPA revenue to clear the IRR floor.
+    assert res.ppa_min_per_kwh_no_rent is not None
+    assert res.ppa_min_per_kwh > res.ppa_min_per_kwh_no_rent
+    # The rent flows into each price point's cashflow.
+    assert res.price_points[0].rooftop_rent_by_year[0] == pytest.approx(
+        52.4 * 150.0, abs=1.0
+    )
+
+
+def test_rooftop_rent_disabled_matches_no_rent_floor():
+    """With the rental disabled, the primary floor equals the no-rent floor."""
+    cfg = _make_synth_cfg(
+        solar_kwp=500.0,
+        solar_generation_kwh=480_000.0,
+        solar_self_consumption_kwh=360_000.0,
+    )
+    dev = _make_dev_cfg(rooftop_rental_enabled=False)
+    fin = _make_finance(project_life_years=25)
+    res = compute_developer_analysis(cfg, pd.Timestamp("2026-07-01"), dev, fin)
+    assert res.rooftop_rent_year1_aud == 0.0
+    assert res.ppa_min_per_kwh == pytest.approx(res.ppa_min_per_kwh_no_rent, abs=1e-9)
 
 
 def test_lvr_pct_is_50_at_default_settings():

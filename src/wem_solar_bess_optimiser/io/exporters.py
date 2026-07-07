@@ -388,8 +388,7 @@ def _write_cashflow_xlsx(
     total_cap = 0.0
     pretty_keys = {
         "capex_solar": "Solar",
-        "capex_bess_energy": "BESS energy",
-        "capex_bess_power": "BESS power",
+        "capex_bess_energy": "BESS (all-in $/kWh)",
         "capex_bos": "Balance of system",
         "discount_solar": "Solar STC discount",
         "discount_bess": "BESS STC discount",
@@ -572,7 +571,7 @@ def _append_developer_sheets(
     dev_analysis,
     styles: dict,
 ) -> None:
-    """Append PPA_Sensitivity, Investor_CF_by_PPA, Debt_Schedule, Equity_CF_by_PPA.
+    """Append PPA_Sensitivity, Developer_CF_by_PPA, Debt_Schedule, Equity_CF_by_PPA.
 
     All four sheets sit AFTER the stage-1 sheets — stage-1 remains the
     transparent source of truth for the economic and electricity-quantity
@@ -611,6 +610,7 @@ def _append_developer_sheets(
         "% reduction in total elec cost",
         "Year-1 GreenPower cost",
         "Year-1 PPA paid by customer",
+        "Year-1 rooftop rental (to landlord)",
         "Debt $",
         "Equity $",
         "LVR %",
@@ -627,6 +627,7 @@ def _append_developer_sheets(
 
     for i, pp in enumerate(dev_analysis.price_points, start=2):
         ppa_y1 = pp.ppa_revenue_by_year[0] if pp.ppa_revenue_by_year else 0.0
+        rent_y1 = pp.rooftop_rent_by_year[0] if pp.rooftop_rent_by_year else 0.0
         row = [
             (pp.ppa_price_per_kwh, fmt_pp_kwh),
             (_to_frac(pp.equity_irr_pct), fmt_pct_oneplace),
@@ -637,6 +638,7 @@ def _append_developer_sheets(
             (pp.pct_reduction_total_elec_cost, fmt_pct_oneplace),
             (pp.year1_greenpower_aud, fmt_money_cell),
             (ppa_y1, fmt_money_cell),
+            (rent_y1, fmt_money_cell),
             (pp.debt_aud, fmt_money_cell),
             (pp.equity_aud, fmt_money_cell),
             (pp.lvr_pct / 100.0, fmt_pct_oneplace),
@@ -649,16 +651,31 @@ def _append_developer_sheets(
             c.alignment = Alignment(horizontal="right")
 
     ss.column_dimensions["A"].width = 12
-    for letter in ("B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"):
+    for letter in ("B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M"):
         ss.column_dimensions[letter].width = 18
     ss.freeze_panes = "B2"
 
-    # Bracket-bounds footer.
+    # Bracket-bounds footer. ppa_min is the primary floor (INCLUDES rooftop
+    # rental); the excl-rental floor is shown beside it for comparison.
     foot_row = n_points + 3
-    ss.cell(row=foot_row, column=1, value="ppa_min").font = muted_font
+    ss.cell(row=foot_row, column=1, value="ppa_min (incl. rooftop rental)").font = muted_font
     ss.cell(row=foot_row, column=2, value=dev_analysis.ppa_min_per_kwh).number_format = fmt_pp_kwh
-    ss.cell(row=foot_row + 1, column=1, value="ppa_max").font = muted_font
-    ss.cell(row=foot_row + 1, column=2, value=dev_analysis.ppa_max_per_kwh).number_format = fmt_pp_kwh
+    ss.cell(row=foot_row + 1, column=1, value="ppa_min (excl. rooftop rental)").font = muted_font
+    if dev_analysis.ppa_min_per_kwh_no_rent is not None:
+        ss.cell(row=foot_row + 1, column=2,
+                value=dev_analysis.ppa_min_per_kwh_no_rent).number_format = fmt_pp_kwh
+    ss.cell(row=foot_row + 2, column=1, value="ppa_max").font = muted_font
+    ss.cell(row=foot_row + 2, column=2, value=dev_analysis.ppa_max_per_kwh).number_format = fmt_pp_kwh
+    ss.cell(
+        row=foot_row + 3, column=1,
+        value=(
+            f"rooftop rental (yr-1): "
+            f"{dev_analysis.rooftop_absorption_pct:.1f}% absorption → "
+            f"${dev_analysis.rooftop_rent_rate_per_kwp:.2f}/kWp/yr"
+        ),
+    ).font = muted_font
+    ss.cell(row=foot_row + 3, column=2,
+            value=dev_analysis.rooftop_rent_year1_aud).number_format = fmt_money_cell
 
     # --- Common helper for the wide-by-PPA matrices ------------------------
     n_years = (
@@ -729,6 +746,10 @@ def _append_developer_sheets(
     inv_series = [pp.investor_project_cashflows for pp in dev_analysis.price_points]
     rev_series = [[0.0] + pp.ppa_revenue_by_year for pp in dev_analysis.price_points]
     amc_series = [[0.0] + [-x for x in pp.amc_by_year] for pp in dev_analysis.price_points]
+    rent_series = [
+        [0.0] + [-x for x in pp.rooftop_rent_by_year]
+        for pp in dev_analysis.price_points
+    ]
     sf_contrib_series = [
         [0.0] + [-x for x in pp.sinking_fund_contribution_by_year]
         for pp in dev_analysis.price_points
@@ -757,6 +778,7 @@ def _append_developer_sheets(
             ("PPA revenue (customer payments)", rev_series),
             ("Stage-1 OPEX", opex_series),
             ("AMC", amc_series),
+            ("Rooftop rental (to landlord)", rent_series),
             ("Sinking-fund contribution", sf_contrib_series),
             ("Replacement shortfall", repl_short_series),
             ("Developer Project CF", inv_series),
@@ -1020,6 +1042,21 @@ def export_bundle(
                 if (cfg.developer is not None and cfg.developer.ppa_max_per_kwh is not None)
                 else None
             ),
+            # PPA floor excluding the rooftop rental, for with/without comparison.
+            "dev_ppa_min_no_rent_per_kwh": (
+                round(cfg.developer.ppa_min_per_kwh_no_rent, 4)
+                if (cfg.developer is not None
+                    and getattr(cfg.developer, "ppa_min_per_kwh_no_rent", None) is not None)
+                else None
+            ),
+            "dev_rooftop_rent_year1_aud": (
+                round(cfg.developer.rooftop_rent_year1_aud, 0)
+                if cfg.developer is not None else None
+            ),
+            "dev_rooftop_rent_rate_per_kwp": (
+                round(cfg.developer.rooftop_rent_rate_per_kwp, 2)
+                if cfg.developer is not None else None
+            ),
             "dev_feasible": (
                 bool(cfg.developer.feasible) if cfg.developer is not None else None
             ),
@@ -1109,17 +1146,100 @@ def build_assumptions_block(
                 "days": w.days_of_week,
             })
 
+    # IRCR rates — surface every cap-year present in the YAML so readers
+    # can see the RCP $/MW-year, TDL, Total and SRCC% that drive the
+    # IRCR cost (the by-cap-year breakdown is the bit most reviewers ask
+    # about and was previously buried in the drill-down).
+    ircr_rates: list[dict] = []
+    try:
+        rcp_map = cost_inputs.ircr.rcp_dollars_per_mw_year_cap.by_cap_year_end or {}
+        tdl_map = cost_inputs.ircr.tdl_ratio_cap.by_cap_year_end or {}
+        total_map = cost_inputs.ircr.total_ratio_cap.by_cap_year_end or {}
+        srcc_map = cost_inputs.ircr.srcc_pct_cap.by_cap_year_end or {}
+        for cy in sorted(rcp_map.keys()):
+            ircr_rates.append({
+                "cap_year_end": int(cy),
+                "rcp_aud_per_mw_year": float(rcp_map.get(cy, 0.0)),
+                "tdl": float(tdl_map.get(cy, 0.0)),
+                "total": float(total_map.get(cy, 0.0)),
+                "srcc_pct": float(srcc_map.get(cy, 0.0)),
+            })
+    except (AttributeError, TypeError):
+        pass
+
+    # Base-year headline prices for the assumptions card. "Base" = earliest
+    # tabulated forecast year in each series; escalation carries them forward.
+    def _base_kv(series_dict):
+        if not series_dict:
+            return (None, None)
+        y = min(series_dict)
+        return (int(y), float(series_dict[y]))
+
+    # Energy $/MWh — per TOU window (base FY), or the flat rate.
+    energy_prices: list[dict] = []
+    ep = cost_inputs.energy_pricing
+    if ep.tou_windows:
+        for w in ep.tou_windows:
+            yr, val = _base_kv(w.rate_fy.by_fy_end)
+            energy_prices.append({
+                "name": w.name,
+                "base_fy_end": yr,
+                "rate_per_mwh": val,
+                "escalation_pct": w.rate_fy.escalation_rate_pct,
+            })
+    elif ep.flat_rate_fy:
+        yr, val = _base_kv(ep.flat_rate_fy.by_fy_end)
+        energy_prices.append({
+            "name": "flat", "base_fy_end": yr, "rate_per_mwh": val,
+            "escalation_pct": ep.flat_rate_fy.escalation_rate_pct,
+        })
+
+    lgc_yr, lgc_val = _base_kv(cost_inputs.lgc.spot_price_cy.by_cy)
+    _, lgc_rpp = _base_kv(cost_inputs.lgc.rpp_pct_cy.by_cy)
+    stc_yr, stc_val = _base_kv(cost_inputs.stc.spot_price_cy.by_cy)
+    _, stc_stp = _base_kv(cost_inputs.stc.stp_pct_cy.by_cy)
+
+    gp = cost_inputs.renewable_product
+    gp_premium_mwh = gp_esc = None
+    if gp and gp.premium_per_mwh_fy:
+        _, gp_premium_mwh = _base_kv(gp.premium_per_mwh_fy.by_fy_end)
+        gp_esc = gp.premium_per_mwh_fy.escalation_rate_pct
+
     cost_summary = {
         "energy_mode": energy_mode,
         "energy_tou_windows": tou_windows,
+        "energy_prices": energy_prices,
         "lgc": {"unit": "$/MWh × RPP%", "phaseout_year": None},
+        "lgc_price": {
+            "per_certificate": lgc_val, "base_cy": lgc_yr, "rpp_pct": lgc_rpp,
+        },
         "stc": {"phaseout_year": cost_inputs.stc.phaseout_year},
+        "stc_price": {
+            "per_certificate": stc_val, "base_cy": stc_yr, "stp_pct": stc_stp,
+        },
+        "greenpower": {
+            "mode": gp.mode if gp else "none",
+            "premium_per_mwh": gp_premium_mwh,
+            "premium_per_kwh": (
+                gp_premium_mwh / 1000.0 if gp_premium_mwh is not None else None
+            ),
+            "escalation_pct": gp_esc,
+        },
         "ircr_mode": cost_inputs.ircr.mode,
         "ircr_window_proxy_top_n": cost_inputs.ircr.window_proxy_top_n,
+        "ircr_window_start": cost_inputs.ircr.window_proxy_override_start_hour or "17:00",
+        "ircr_window_end": cost_inputs.ircr.window_proxy_override_end_hour or "19:00",
+        "ircr_rates_by_cap_year": ircr_rates,
         "losses_apply_dlf_tlf": cost_inputs.losses.apply_dlf_tlf_to_volumetric,
         "renewable_product": (
             cost_inputs.renewable_product.mode
             if cost_inputs.renewable_product else "none"
+        ),
+        # Sensitivity scalar (1.0 = base case). Surfaced here so a reviewer
+        # can immediately see whether the report was run with a stress on
+        # grid-import costs.
+        "grid_import_cost_multiplier": float(
+            getattr(cost_inputs, "grid_import_cost_multiplier", 1.0) or 1.0
         ),
     }
 
@@ -1421,7 +1541,11 @@ def _serialise_developer(dev) -> Optional[dict[str, Any]]:
     return {
         "feasible": bool(dev.feasible),
         "ppa_min_per_kwh": dev.ppa_min_per_kwh,
+        "ppa_min_per_kwh_no_rent": getattr(dev, "ppa_min_per_kwh_no_rent", None),
         "ppa_max_per_kwh": dev.ppa_max_per_kwh,
+        "rooftop_rent_year1_aud": getattr(dev, "rooftop_rent_year1_aud", 0.0),
+        "rooftop_rent_rate_per_kwp": getattr(dev, "rooftop_rent_rate_per_kwp", 0.0),
+        "rooftop_absorption_pct": getattr(dev, "rooftop_absorption_pct", 0.0),
         "notes": list(dev.notes or []),
         "replacement_years": list(dev.replacement_years or []),
         "debt_schedule": {
@@ -1455,6 +1579,7 @@ def _serialise_developer(dev) -> Optional[dict[str, Any]]:
                 "equity_cashflows": list(pp.equity_cashflows),
                 "ppa_revenue_by_year": list(pp.ppa_revenue_by_year),
                 "amc_by_year": list(pp.amc_by_year),
+                "rooftop_rent_by_year": list(pp.rooftop_rent_by_year),
                 "sinking_fund_contribution_by_year": list(pp.sinking_fund_contribution_by_year),
                 "sinking_fund_balance_by_year": list(pp.sinking_fund_balance_by_year),
                 "replacement_gross_capex_by_year": list(pp.replacement_gross_capex_by_year),
@@ -1658,6 +1783,14 @@ _MODAL_HTML_TEMPLATE = """
           View PPA pricing sensitivity (developer overlay)
         </button>
         <span id='developer-launch-note' class='note muted' style='margin-left:8px;'></span>
+      </div>
+
+      <h4>Capex breakdown (year 0)</h4>
+      <p class='note'>Gross system cost less the SRES/STC rebates, which are
+        netted off before financing. The <b>net year-0 total</b> is the capex
+        carried into NPV, IRR and the developer overlay.</p>
+      <div class='table-scroll'>
+        <table class='summary' id='capex-breakdown-table'><thead></thead><tbody></tbody></table>
       </div>
 
       <h4>Annual cashflow model</h4>
@@ -2448,11 +2581,43 @@ _MODAL_SCRIPT = """
     }).join('');
   }
 
+  function buildCapexBreakdown(cfg) {
+    var c = data.configs[cfg];
+    var b = (c && c.capex_breakdown) || {};
+    var rows = [
+      ['Solar', b.capex_solar],
+      ['BESS (all-in $/kWh)', b.capex_bess_energy],
+      ['Balance of system', b.capex_bos],
+      ['Solar SRES rebate', b.discount_solar],
+      ['BESS STC rebate', b.discount_bess],
+    ];
+    var head = '<tr><th>Component</th><th style="text-align:right;">AUD</th></tr>';
+    var body = '';
+    rows.forEach(function (r) {
+      if (r[1] == null) return;
+      var val = Number(r[1]);
+      // Rebates are stored negative — show them green so it is obvious they
+      // net OFF the gross capex.
+      var style = 'text-align:right;' + (val < 0 ? 'color:#059669;' : '');
+      body += '<tr><td>' + r[0] + '</td><td style="' + style + '">'
+        + fmtMoney(val) + '</td></tr>';
+    });
+    var total = (b.year0_total != null) ? Number(b.year0_total) : Number(c.capex_aud);
+    body += '<tr style="font-weight:700;border-top:2px solid #cbd5e1;">'
+      + '<td>Net year-0 capex (after rebates)</td>'
+      + '<td style="text-align:right;">' + fmtMoney(total) + '</td></tr>';
+    return {head: head, body: body};
+  }
+
   function openModal(cfg) {
     var c = data.configs[cfg];
     if (!c) return;
     document.getElementById('modal-title').textContent = 'Cashflow drill-down: ' + c.label;
     document.getElementById('modal-kpis').innerHTML = buildKpis(cfg);
+    var cb = buildCapexBreakdown(cfg);
+    var cbTbl = document.getElementById('capex-breakdown-table');
+    cbTbl.tHead.innerHTML = cb.head;
+    cbTbl.tBodies[0].innerHTML = cb.body;
     var t = buildAnnualTable(cfg);
     var tbl = document.getElementById('modal-annual');
     tbl.tHead.innerHTML = t.head;
@@ -2508,8 +2673,11 @@ _MODAL_SCRIPT = """
       + '<b style="color:#1e3a8a;">Click any row (or its &ldquo;View cashflows&rdquo; button) '
       + 'to see the underlying investor, debt and equity cashflows.</b>';
     document.getElementById('developer-modal-bracket').innerHTML =
-      'Bracket: ppa_min = <b>' + fmtMoneyKwh(d.ppa_min_per_kwh)
-      + '</b> &nbsp;·&nbsp; ppa_max = <b>' + fmtMoneyKwh(d.ppa_max_per_kwh) + '</b>'
+      'Bracket: ppa_min (incl. rooftop rental) = <b>' + fmtMoneyKwh(d.ppa_min_per_kwh) + '</b>'
+      + (d.ppa_min_per_kwh_no_rent != null
+          ? ' &nbsp;·&nbsp; ppa_min (excl. rental) = <b>' + fmtMoneyKwh(d.ppa_min_per_kwh_no_rent) + '</b>'
+          : '')
+      + ' &nbsp;·&nbsp; ppa_max = <b>' + fmtMoneyKwh(d.ppa_max_per_kwh) + '</b>'
       + ' &nbsp;·&nbsp; ' + (d.price_points.length) + ' price points'
       + (d.replacement_years.length
           ? ' &nbsp;·&nbsp; battery replacement years: ' + d.replacement_years.join(', ')
@@ -2534,6 +2702,10 @@ _MODAL_SCRIPT = """
             (pp0.amc_pct_of_capex_per_year || 0).toFixed(2) + '% p.a. of capex, CPI-escalated')
       + kpi('Debt', fmtMoney(pp0.debt_aud), 'LVR ' + (pp0.lvr_pct || 0).toFixed(1) + '%')
       + kpi('Equity', fmtMoney(pp0.equity_aud), 'capex − debt + dev fee')
+      + kpi('Rooftop rental (Y1)',
+            fmtMoney(d.rooftop_rent_year1_aud || 0),
+            (d.rooftop_absorption_pct || 0).toFixed(1) + '% absorption → $'
+            + (d.rooftop_rent_rate_per_kwp || 0).toFixed(2) + '/kWp/yr, CPI-escalated')
       + '</div>';
 
     var headers = [
@@ -2541,6 +2713,7 @@ _MODAL_SCRIPT = """
       ['Avg-life equity yield', 1], ['Developer Project IRR', 1],
       ['Y1 customer savings', 'm'], ['% reduction total elec', 1],
       ['Y1 GreenPower', 'm'], ['Y1 PPA paid by customer', 'm'],
+      ['Y1 rooftop rental', 'm'],
       ['Debt $', 'm'], ['Equity $', 'm'], ['LVR %', 1],
       ['', 'detail'],
     ];
@@ -2549,6 +2722,8 @@ _MODAL_SCRIPT = """
       function pct(v) { return (v == null) ? '\\u2014' : Number(v).toFixed(2) + '%'; }
       var ppaY1 = (pp.ppa_revenue_by_year && pp.ppa_revenue_by_year.length)
         ? pp.ppa_revenue_by_year[0] : 0;
+      var rentY1 = (pp.rooftop_rent_by_year && pp.rooftop_rent_by_year.length)
+        ? pp.rooftop_rent_by_year[0] : 0;
       return "<tr data-pp='" + idx + "' class='dev-row'>"
         + '<td>' + fmtMoneyKwh(pp.ppa_price_per_kwh) + '</td>'
         + '<td>' + pct(pp.equity_irr_pct) + '</td>'
@@ -2559,6 +2734,7 @@ _MODAL_SCRIPT = """
         + '<td>' + (pp.pct_reduction_total_elec_cost * 100).toFixed(2) + '%</td>'
         + '<td>' + fmtMoney(pp.year1_greenpower_aud) + '</td>'
         + '<td>' + fmtMoney(ppaY1) + '</td>'
+        + '<td>' + fmtMoney(rentY1) + '</td>'
         + '<td>' + fmtMoney(pp.debt_aud) + '</td>'
         + '<td>' + fmtMoney(pp.equity_aud) + '</td>'
         + '<td>' + pp.lvr_pct.toFixed(2) + '%</td>'
@@ -2770,6 +2946,10 @@ _MODAL_SCRIPT = """
       kpi('Asset Mgt fee (Y1)',
           fmtMoney(pp.amc_year1_aud),
           pp.amc_pct_of_capex_per_year.toFixed(2) + '% p.a. of capex, CPI-escalated'),
+      kpi('Rooftop rental (Y1)',
+          fmtMoney((pp.rooftop_rent_by_year && pp.rooftop_rent_by_year.length)
+                   ? pp.rooftop_rent_by_year[0] : 0),
+          'licence fee to landlord, CPI-escalated'),
       kpi('PPA price', '$' + pp.ppa_price_per_kwh.toFixed(4) + '/kWh'),
       kpi('Equity IRR', pct(pp.equity_irr_pct), 'post-fee, pre-tax'),
       kpi('Developer Project IRR', pct(pp.investor_project_irr_pct), 'post-fee, pre-debt'),
@@ -2815,6 +2995,7 @@ _MODAL_SCRIPT = """
       {label: 'Developer Project CF', values: pp.investor_project_cashflows},
       {label: 'PPA revenue (customer payments)', values: [0].concat(pp.ppa_revenue_by_year)},
       {label: 'AMC', values: [0].concat(pp.amc_by_year.map(function (v) { return -v; }))},
+      {label: 'Rooftop rental (to landlord)', values: [0].concat(pp.rooftop_rent_by_year.map(function (v) { return -v; }))},
       {label: 'Sinking fund (contribution −, balance)', values: [0].concat(pp.sinking_fund_balance_by_year)},
       {label: 'Replacement shortfall', values: [0].concat(pp.replacement_shortfall_by_year.map(function (v) { return -v; }))},
     ]);
@@ -2847,7 +3028,7 @@ _MODAL_SCRIPT = """
     if (c.xlsx_path) {
       xlsxLine.innerHTML = 'The per-config Excel workbook includes the full PPA '
         + 'sensitivity and per-year matrices (sheets <code>PPA_Sensitivity</code>, '
-        + '<code>Investor_CF_by_PPA</code>, <code>Debt_Schedule</code>, '
+        + '<code>Developer_CF_by_PPA</code>, <code>Debt_Schedule</code>, '
         + '<code>Equity_CF_by_PPA</code>): '
         + "<a href='" + c.xlsx_path + "' download>" + c.xlsx_path + '</a>';
     } else {
@@ -3101,6 +3282,29 @@ _HTML_STYLE = """
   th:first-child, td:first-child { text-align: left; }
   tbody tr:hover { background: #f1f5f9; }
   tbody tr:last-child td { border-bottom: none; }
+  details.assumptions-panel {
+    margin: 0 0 24px;
+    background: #f8fafc;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px 16px;
+  }
+  details.assumptions-panel > summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--brand);
+    font-size: 14px;
+    padding: 4px 0;
+    list-style: none;
+  }
+  details.assumptions-panel > summary::-webkit-details-marker { display: none; }
+  details.assumptions-panel > summary::before {
+    content: '▸';
+    display: inline-block;
+    margin-right: 8px;
+    transition: transform 0.15s;
+  }
+  details.assumptions-panel[open] > summary::before { transform: rotate(90deg); }
   .assumptions {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
@@ -3448,13 +3652,26 @@ def _section_solar_profile(d: dict[str, Any]) -> str:
     return _render_dl(rows)
 
 
+def _fmt_bess_energy_capex(d: dict[str, Any]) -> str:
+    """BESS energy capex line: a flat override if set, else the tiered schedule."""
+    flat = d.get("capex_bess_per_kwh")
+    if flat is not None:
+        return f"${flat:,.0f} per kWh"
+    tier = d.get("capex_bess_tier_kwh", 400.0)
+    small = d.get("capex_bess_per_kwh_small", 0)
+    large = d.get("capex_bess_per_kwh_large", 0)
+    return (
+        f"${small:,.0f} per kWh (≤ {tier:,.0f} kWh), "
+        f"${large:,.0f} per kWh (&gt; {tier:,.0f} kWh)"
+    )
+
+
 def _section_finance(d: dict[str, Any]) -> str:
     rows = [
         ("Project life", f"{d.get('project_life_years', 0)} years"),
         ("Discount rate", _fmt_pct_from_fraction(d.get("discount_rate", 0))),
         ("Solar capex", f"${d.get('capex_solar_per_kw', 0):,.0f} per kW DC"),
-        ("BESS energy capex", f"${d.get('capex_bess_per_kwh', 0):,.0f} per kWh"),
-        ("BESS power capex", f"${d.get('capex_bess_per_kw', 0):,.0f} per kW"),
+        ("BESS capex (all-in)", _fmt_bess_energy_capex(d)),
         ("Balance-of-system (fixed)", _fmt_money(d.get("capex_bos_fixed", 0))),
         ("Solar O&M", f"${d.get('opex_solar_per_kw_year', 0):,.0f}/kW/year"),
         ("BESS O&M", f"${d.get('opex_bess_per_kwh_year', 0):,.0f}/kWh/year"),
@@ -3465,10 +3682,33 @@ def _section_finance(d: dict[str, Any]) -> str:
         ),
         (
             "BESS SRES discount",
-            f"${d.get('bess_stc_discount_per_kwh', 0):,.0f}/kWh (only < 100 kWh)",
+            f"${d.get('bess_stc_price_per_certificate', 0):,.0f}/STC, CER Cheaper Home "
+            "Batteries tapered deeming (eligible &le; 100 kWh; nil above)",
+        ),
+        (
+            "BESS rebate — received",
+            _fmt_bess_rebate_year(d),
         ),
     ]
     return _render_dl(rows)
+
+
+def _fmt_bess_rebate_year(d: dict[str, Any]) -> str:
+    """When the BESS STC rebate is assumed to be received: the BESS install /
+    commissioning date, which sets the CER deeming factor and is credited
+    against year-0 capex."""
+    year = d.get("stc_install_year")
+    month = d.get("stc_install_month")
+    if year is None or month is None:
+        return (
+            "Year 0 at BESS commissioning (install date defaults to ~6 months "
+            "after the run date; sets the CER STC deeming factor)"
+        )
+    return (
+        f"{int(year):04d} — assumed BESS commissioning {int(year):04d}-"
+        f"{int(month):02d}; credited against year-0 capex and sets the CER "
+        f"STC deeming factor"
+    )
 
 
 def _section_optimiser(d: dict[str, Any]) -> str:
@@ -3495,7 +3735,22 @@ def _section_optimiser(d: dict[str, Any]) -> str:
 
 
 def _section_cost_stack(d: dict[str, Any]) -> str:
+    gim = float(d.get("grid_import_cost_multiplier", 1.0) or 1.0)
+    if abs(gim - 1.0) < 1e-9:
+        gim_label = "1.00× (base case — no stress)"
+    else:
+        delta_pct = (gim - 1.0) * 100.0
+        sign = "+" if delta_pct >= 0 else ""
+        gim_label = (
+            f"{gim:.2f}× ({sign}{delta_pct:.1f}% on every grid-import "
+            f"component — energy, network, IRCR, ESS, market fees, LGC, "
+            f"STC, renewable product, losses uplift; export revenue not scaled)"
+        )
     rows = [
+        (
+            "Grid-import cost sensitivity",
+            gim_label,
+        ),
         (
             "Energy pricing mode",
             _ENERGY_MODE_LABELS.get(d.get("energy_mode"), d.get("energy_mode", "—")),
@@ -3507,9 +3762,62 @@ def _section_cost_stack(d: dict[str, Any]) -> str:
         ("STC phaseout year", d.get("stc", {}).get("phaseout_year", "—")),
         ("IRCR mode", d.get("ircr_mode", "—")),
         ("IRCR window-proxy top-N", d.get("ircr_window_proxy_top_n", "—")),
-        ("Renewable product", d.get("renewable_product", "—")),
+        (
+            "IRCR peak window",
+            f"{d.get('ircr_window_start', '17:00')}–{d.get('ircr_window_end', '19:00')} "
+            "(Hot Season weekdays)",
+        ),
     ]
+    # Headline prices — energy (per TOU window), LGC, STC and GreenPower.
+    for ep in (d.get("energy_prices") or []):
+        esc = ep.get("escalation_pct") or 0.0
+        rows.append((
+            f"Energy price — {ep.get('name', '—')}",
+            f"${ep.get('rate_per_mwh', 0):,.2f}/MWh "
+            f"(FY{ep.get('base_fy_end', '—')}, +{esc:.1f}%/yr)",
+        ))
+    lgc_p = d.get("lgc_price") or {}
+    if lgc_p.get("per_certificate") is not None:
+        rows.append((
+            "LGC price",
+            f"${lgc_p['per_certificate']:,.2f}/certificate "
+            f"(CY{lgc_p.get('base_cy', '—')}, RPP {lgc_p.get('rpp_pct', 0):.2f}%)",
+        ))
+    stc_p = d.get("stc_price") or {}
+    if stc_p.get("per_certificate") is not None:
+        rows.append((
+            "STC price",
+            f"${stc_p['per_certificate']:,.2f}/certificate "
+            f"(CY{stc_p.get('base_cy', '—')}, STP {stc_p.get('stp_pct', 0):.2f}%)",
+        ))
+    gp = d.get("greenpower") or {}
+    if gp.get("premium_per_kwh") is not None:
+        gp_esc = gp.get("escalation_pct") or 0.0
+        rows.append((
+            "GreenPower cost",
+            f"${gp['premium_per_kwh']:.5f}/kWh "
+            f"(${gp.get('premium_per_mwh', 0):,.2f}/MWh, {gp.get('mode', '—')}, "
+            f"+{gp_esc:.1f}%/yr)",
+        ))
+    else:
+        rows.append(("Renewable product", d.get("renewable_product", "—")))
     body = _render_dl(rows)
+    ircr_rates = d.get("ircr_rates_by_cap_year") or []
+    if ircr_rates:
+        rate_rows = "".join(
+            f"<tr><td>{r['cap_year_end']}</td>"
+            f"<td style='text-align:right'>${r['rcp_aud_per_mw_year']:,.0f}</td>"
+            f"<td style='text-align:right'>{r['tdl']:.4f}</td>"
+            f"<td style='text-align:right'>{r['total']:.4f}</td>"
+            f"<td style='text-align:right'>{r['srcc_pct']:.2f}%</td></tr>"
+            for r in ircr_rates
+        )
+        body += (
+            "<table class='inline'><thead><tr>"
+            "<th>Cap-year end</th><th>RCP $/MW-yr</th><th>TDL</th>"
+            "<th>Total</th><th>SRCC</th></tr></thead>"
+            f"<tbody>{rate_rows}</tbody></table>"
+        )
     windows = d.get("energy_tou_windows") or []
     if windows:
         win_rows = "".join(
@@ -3731,9 +4039,30 @@ def _render_html(
 
     assumptions_html = ""
     if assumptions:
+        # Highlight a non-default grid-import multiplier in the summary
+        # line so the reviewer doesn't have to expand the panel to see it.
+        gim = float(
+            (assumptions.get("cost_stack_summary") or {})
+            .get("grid_import_cost_multiplier", 1.0) or 1.0
+        )
+        if abs(gim - 1.0) < 1e-9:
+            gim_summary = ""
+        else:
+            delta = (gim - 1.0) * 100.0
+            sign = "+" if delta >= 0 else ""
+            gim_summary = (
+                f" · <span style='color:#b91c1c;font-weight:600;'>"
+                f"Grid-import cost sensitivity: {sign}{delta:.1f}%</span>"
+            )
         assumptions_html = (
-            f"<h2>Assumptions</h2>"
+            f"<details class='assumptions-panel' open>"
+            f"<summary>Run assumptions — click to collapse{gim_summary}</summary>"
+            f"<p class='note muted' style='margin:4px 0 14px;'>"
+            f"Every input that fed this report. Per-site values (load file, "
+            f"NMI, tariff) appear in the cards below; the multiplier on grid-"
+            f"import costs (if any) is shown in the Cost stack card.</p>"
             f"{_assumptions_cards_html(assumptions)}"
+            f"</details>"
         )
 
     footer = (
@@ -3756,6 +4085,7 @@ def _render_html(
         f"Configs evaluated: {len(sweep_result.configs)}</div>"
         f"</header>"
         f"<div class='container'>"
+        f"{assumptions_html}"
         f"<h2>Best configuration</h2>{kpis}"
         f"<h2>All configurations</h2>"
         f"<p class='note'>NPV is calculated over a {project_life}-year project life at a "
@@ -3810,7 +4140,6 @@ def _render_html(
         f"for NPV (exports are revenue-positive at any FiT &gt; 0).</p>"
         f"</details>"
         f"{rows_html}"
-        f"{assumptions_html}"
         f"{footer}"
         f"</div>"
         f"{_MODAL_HTML_TEMPLATE}"

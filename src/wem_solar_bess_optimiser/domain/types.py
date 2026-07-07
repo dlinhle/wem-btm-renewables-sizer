@@ -199,7 +199,25 @@ class DeveloperConfig(BaseModel):
     debt_tenor_years: int = 10                   # constant P+I; zero thereafter
     min_equity_irr_pct: float = 11.0             # floor for ppa_min bisection
     ppa_escalation_pct: float = 2.5              # nominal $/kWh growth p.a.
-    ppa_sensitivity_points: int = 11             # inclusive of min and max
+    ppa_sensitivity_points: int = 4              # inclusive of min and max (a floor)
+    # Cap on the spacing between adjacent PPA sensitivity points ($/kWh). Points
+    # are added beyond ppa_sensitivity_points if needed to keep the step at or
+    # below this value across the min→max bracket.
+    ppa_sensitivity_max_step_per_kwh: float = 0.0025
+    # Rooftop rental (licence fee) the developer pays the landowner, in
+    # $/kWp of installed solar DC per year. The rate is set by a sliding
+    # scale on the year-1 solar absorption ratio (self-consumed solar /
+    # solar generation), CPI-indexed, and paid across the whole project
+    # life. Rates between tabulated absorption points are linearly
+    # interpolated; outside the table they clamp to the nearest endpoint.
+    rooftop_rental_enabled: bool = True
+    rooftop_rental_escalation_pct: float = 2.5   # CPI index on the licence rate
+    rooftop_rental_scale_by_absorption_pct: dict[float, float] = Field(
+        default_factory=lambda: {
+            65.0: 42.7, 70.0: 47.5, 75.0: 52.4, 80.0: 57.2,
+            85.0: 62.0, 90.0: 66.9, 95.0: 71.7, 100.0: 76.5,
+        }
+    )
     bess_replacement_cost_per_kwh_cy: CYRateSeries
 
 
@@ -218,6 +236,11 @@ class CostStackInputs(BaseModel):
     # the cost-stack maths doesn't need this; it's purely for disclosure
     # (solar degradation, BESS SoC bounds, RTE, etc.).
     system_assumptions: Optional[dict] = None
+    # Scales every grid-import cost component (energy, network, IRCR, ESS,
+    # market fees, LGC, STC, renewable_product, losses uplift) by this
+    # fraction. Export revenue is NOT scaled. Both baseline and with-system
+    # cost stacks use the same multiplier so savings stay apples-to-apples.
+    grid_import_cost_multiplier: float = 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -228,16 +251,48 @@ class CostStackInputs(BaseModel):
 class FinanceConfig(BaseModel):
     project_life_years: int = 25
     discount_rate: float = 0.105
-    capex_solar_per_kw: float = 1600.0
-    capex_bess_per_kwh: float = 500.0
-    capex_bess_per_kw: float = 250.0
-    capex_bos_fixed: float = 20_000.0
+    # Pre-rebate solar capex. Derived from a $930/kW after-SRES-rebate cost
+    # plus the $250/kW SRES rebate (see solar_stc_discount_per_kw) = $1,180/kW.
+    # NB the SRES rebate only applies to systems < 100 kW, so a >=100 kW array
+    # nets the full $1,180/kW (no rebate); a sub-100 kW array nets $930/kW.
+    capex_solar_per_kw: float = 1180.0
+    # All-in BESS capex ($/kWh) — energy cells AND power conversion (there is no
+    # separate $/kW line). Tiered by system size: the smaller-system rate applies
+    # at or below ``capex_bess_tier_kwh``, the larger-system rate above it.
+    # ``capex_bess_per_kwh`` is a flat rate (e.g. from the ``--capex-bess-per-kwh``
+    # CLI flag); when set it wins over the tiers. Default: flat $880/kWh pre-rebate.
+    capex_bess_per_kwh: Optional[float] = 880.0
+    capex_bess_per_kwh_small: float = 1000.0
+    capex_bess_per_kwh_large: float = 800.0
+    capex_bess_tier_kwh: float = 400.0
+    capex_bos_fixed: float = 0.0
     opex_solar_per_kw_year: float = 15.0
     opex_bess_per_kwh_year: float = 8.0
     opex_escalation_pct: float = 2.5
     solar_stc_discount_per_kw: float = 250.0
-    bess_stc_discount_per_kwh: float = 300.0
+    # BESS STC (SRES) rebate follows the CER Cheaper Home Batteries Program
+    # tapered deeming schedule (see optimiser/finance.py); this is the assumed
+    # certificate spot price used to value the earned STCs.
+    bess_stc_price_per_certificate: float = 37.0
+    # Assumed BESS install (commissioning) date — sets the STC deeming factor,
+    # which declines by install date. Left as None, it defaults at run time to
+    # six months from today (see finance.default_stc_install_date).
+    stc_install_year: Optional[int] = None
+    stc_install_month: Optional[int] = None
     base_fy_end: int = 2026
+
+    def bess_capex_per_kwh_for(self, energy_kwh: float) -> float:
+        """Effective BESS energy capex ($/kWh) for a system of ``energy_kwh``.
+
+        A flat ``capex_bess_per_kwh`` override, if set, wins over the tiers;
+        otherwise the smaller-system rate applies at or below the tier
+        threshold and the larger-system rate above it.
+        """
+        if self.capex_bess_per_kwh is not None:
+            return self.capex_bess_per_kwh
+        if energy_kwh <= self.capex_bess_tier_kwh:
+            return self.capex_bess_per_kwh_small
+        return self.capex_bess_per_kwh_large
 
 
 class OptimiserConfig(BaseModel):
@@ -250,7 +305,7 @@ class OptimiserConfig(BaseModel):
     bess_c_rate: float = 0.5
     bess_kw_range: Optional[tuple[float, float, float]] = None
     dc_ac_ratio: float = 1.3
-    sizing_dispatch: Literal["rule", "lp"] = "rule"
+    sizing_dispatch: Literal["rule", "lp"] = "lp"
     stage2_top_n: int = 20
     stage2_dispatch: Literal["rule", "lp", "match_sizing"] = "match_sizing"
     max_workers: int = 4
