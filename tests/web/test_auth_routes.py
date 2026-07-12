@@ -6,10 +6,19 @@ from conftest import login
 
 
 def test_pages_require_login(client):
-    for path in ("/", "/jobs", "/new/sizing", "/new/tariff", "/assumptions"):
+    for path in ("/", "/jobs", "/sites", "/sites/new", "/batches", "/assumptions"):
         resp = client.get(path, headers={"accept": "text/html"})
         assert resp.status_code == 303, path
         assert resp.headers["location"].startswith("/login")
+
+
+def test_legacy_new_routes_redirect(client):
+    # Old function-first pages moved permanently into the site-first flow.
+    for path, target in (("/new/sizing", "/sites"), ("/new/tariff", "/sites"),
+                         ("/new/sizing-batch", "/sites/import")):
+        resp = client.get(path, headers={"accept": "text/html"})
+        assert resp.status_code == 301, path
+        assert resp.headers["location"] == target
 
 
 def test_login_bad_password(client):
