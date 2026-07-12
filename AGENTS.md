@@ -266,6 +266,40 @@ sweep  = run_sizing_sweep(
 Return values are dataclasses — convert to dict with `dataclasses.asdict`
 if you need a JSON-shaped payload.
 
+`run_sizing_sweep` accepts `site_standing=SiteStandingData(...)` to price
+under a full standing-data record (TNI, distance to substation, contract
+max demand, voltage, power factor). When given, it wins over the
+`voltage=` / `power_factor=` scalars; when omitted, the scalars build a
+default record (TNI `WMUR`) — the pre-existing behaviour.
+
+### Batch library surface: `wem_solar_bess_optimiser.batch.run_batch`
+
+Two ways to define the project set:
+
+1. **Directory scan** (`batch_inputs=Path(...)`) — one subfolder per
+   project, first NEM12/CSV in each is the load. This is what
+   `wem-sizer batch` uses. Projects get `nmi=None` (multi-NMI NEM12
+   files fail here) and the batch-wide `voltage`/`power_factor`.
+2. **Explicit specs** (`projects=[BatchProject(name, load_path, nmi,
+   standing), ...]`) — each project carries its own NMI and
+   `SiteStandingData`, so per-site standing data and multi-NMI files
+   work. This is what the web app uses (built from its run manifest).
+
+Parallelism: `site_workers=N` fans projects across a thread pool
+(threads orchestrate; each project's sweep does CPU work in its own
+`workers=` processes). Pass a shared
+`utils.concurrency.WorkerBudget(total)` as `worker_budget=` to cap the
+total live sweep processes across everything running in the process —
+its `reserve(n)` is an atomic all-or-nothing multi-permit acquisition
+(taking permits one at a time deadlocks). Defaults (`site_workers=1`,
+`worker_budget=None`) are serial, matching the CLI.
+
+Cancellation: a `utils.concurrency.RunCancelled` raised from the
+`progress` callback aborts the whole batch (queued projects cancelled);
+any other exception is isolated to its project (`ProjectResult.error`).
+`on_project_done=` fires per finished project — use it to stream
+partial results.
+
 ## Input file conventions
 
 ### Load profile CSV
@@ -313,6 +347,57 @@ numerically identical (tested by `tests/unit/test_bess_rule_numba.py`).
   (solar degradation 0.5 %/yr, BESS SoC 10–90 %, RTE 92 % round-trip,
   BESS degradation 2 %/yr). Edit those values once, every sizing run
   picks them up.
+
+## Web app architecture (for agents editing `web/`)
+
+The self-hosted web app (`wem-web`, FastAPI + HTMX + SQLite) is a thin layer
+over the same engine, built around a **site-first** model:
+
+- **Sites** (`web/sites.py`) — a Site = one load file stored durably under
+  `DATA_DIR/sites/<id>/` (**exactly one file per dir** — the job executor
+  picks `files[0]`) + standing data columns on the `sites` table. Importing
+  always creates a Site; runs launch from Sites, never from raw uploads.
+- **Batches** (`web/batches.py`) — named groups of Sites (`batches` +
+  `batch_sites` tables). A batch *run* writes a queue-time snapshot to
+  `DATA_DIR/batch_inputs/<uuid>/manifest.json` (membership, per-site NMI +
+  standing, load paths referencing the site dirs) and points the job's
+  `input_dir` at it. Re-run replays the manifest; a since-deleted site fails
+  as one isolated project. Orphaned manifests + stale upload staging are
+  pruned at startup (`jobs.prune_batch_inputs`).
+- **Jobs** (`web/jobs.py`) — a pool of `MAX_CONCURRENT_JOBS` worker threads
+  claims queued jobs (atomic `UPDATE … WHERE status='queued'`); one shared
+  `WorkerBudget(WORKER_BUDGET)` caps live sweep processes across all jobs;
+  batch jobs pass `site_workers=BATCH_SITE_WORKERS` into `run_batch`.
+  `JobCancelled` subclasses the core `RunCancelled` so cancels propagate out
+  of batches. `_Progress` is thread-safe and **batch-aware**: batch progress
+  %% comes only from the `site_done [done/N]` counter (per-cell %% from
+  concurrent sweeps would jitter); finished sites stream into `result_json`
+  for the live per-site checklist.
+- **Schema** (`web/db.py`) — v2; migrations are additive
+  (`CREATE TABLE IF NOT EXISTS` + `PRAGMA table_info`-guarded
+  `ALTER TABLE ADD COLUMN`), gated on `PRAGMA user_version`. `jobs` carries
+  nullable `site_id`/`batch_id` provenance (`ON DELETE SET NULL`).
+- **Keep uvicorn at `--workers 1`** — workers are in-process threads and
+  SQLite has one writer.
+
+Rules an agent must follow when touching this layer:
+
+1. **Never hard-code colours.** All palette values live in
+   `src/wem_solar_bess_optimiser/branding.py` — the web tokens
+   (`/static/tokens.css` is rendered from it) and the report/xlsx/PDF
+   exporters (`io/exporters.py`, `batch.py` summaries) consume it. Use
+   `hex6()` for openpyxl (bare `RRGGBB`).
+2. **Thread-safety**: the active price-list FY in `cost_stack/network.py`
+   is **thread-local** (`use_price_list_fy`) because parallel site threads
+   replay different FYs concurrently. Any new module-level mutable state on
+   a sweep code path must be thread-local or locked.
+3. Site dirs must keep exactly one load file; standing-data dict keys are
+   the `SiteStandingData` field names (`tni`,
+   `distance_to_substation_km`, `voltage`, `cmd_kVA`,
+   `assumed_power_factor`) so `SiteStandingData(**d)` round-trips.
+4. Tests live in `tests/web/` (`test_sites`, `test_batches`,
+   `test_parallel`, `test_migration`, e2e smoke) — run them for any web or
+   batch-engine change.
 
 ## Things an agent should always check
 

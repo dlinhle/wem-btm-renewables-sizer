@@ -98,13 +98,32 @@ wem_solar_bess_optimiser/
 │   ├── domain/
 │   │   ├── types.py            # dataclasses / TypedDicts for all entities
 │   │   └── constants.py        # SWIS defaults, regulated rates 2024-25
+│   ├── api.py                  # public Python API façade (CLI, web, agents)
+│   ├── cli.py                  # JSON CLI: wem-sizer
+│   ├── batch.py                # batch driver: dir-scan or BatchProject specs (§17.4)
+│   ├── branding.py             # canonical palette — single colour source (§17.6)
+│   ├── web/                    # self-hosted web app: wem-web (§17)
+│   │   ├── app.py              # FastAPI factory + lifespan (worker pool, prune)
+│   │   ├── config.py           # env-driven Settings incl. parallelism knobs
+│   │   ├── db.py               # SQLite schema v2 + guarded migrations
+│   │   ├── auth.py             # argon2 + DB-backed sessions
+│   │   ├── jobs.py             # worker pool, WorkerBudget wiring, executors, prune
+│   │   ├── sites.py            # Site service (import, standing data, delete guards)
+│   │   ├── batches.py          # Batch service (membership, run manifests)
+│   │   ├── uploads.py          # staging, NEM12 sniff/NMI listing, bulk extraction
+│   │   ├── assumptions.py      # versioned cost-stack YAML service
+│   │   ├── routes/             # auth, sites, batches, jobs, assumptions, admin
+│   │   ├── templates/          # Jinja2 + HTMX partials
+│   │   └── static/             # app.css (token-driven), htmx.min.js
 │   └── utils/
 │       ├── intervals.py        # 30-min alignment, TZ, leap day, DST safety
 │       ├── calendar_map.py     # deterministic weekday-preserving date mapping
+│       ├── concurrency.py      # WorkerBudget (atomic multi-permit), RunCancelled
 │       └── logging.py
 └── tests/
     ├── unit/                   # each module
     ├── integration/            # end-to-end on a small synthetic load
+    ├── web/                    # web app: sites/batches/parallel/migration/e2e
     └── fixtures/
 ```
 
@@ -112,6 +131,7 @@ wem_solar_bess_optimiser/
 - Python ≥ 3.11.
 - Dependencies: `textual`, `rich`, `pandas`, `numpy`, `linopy` **or** `pulp` (use `linopy` — it's faster on the LP we need), `pyarrow`, `scipy`, `httpx`, `pydantic`, `pyyaml`, `ruamel.yaml` (used by the YAML editor TUI for comment-preserving round-trips — see §8B.5), `reportlab` (PDF), `jinja2` (HTML), `plotly` (charts embedded in HTML), `matplotlib` (for PDF charts), and `wp_tariff_calculator` (install in editable mode from a local path or `pip install -e ./wp_tariff_calculator`).
 - All long-running operations (LP solve, PVGIS fetch) must run in a Textual `worker` so the UI stays responsive.
+- The `[web]` extra adds `fastapi`, `uvicorn`, `python-multipart`, `argon2-cffi`, `highspy` for the self-hosted web app (§17).
 
 ### 1.4 Acceptance criteria
 - `pip install -e .` succeeds.
@@ -1907,7 +1927,8 @@ These are starter values for the shipped YAML template (§5A.2) and for `domain/
 
 - Network demand charge re-classification under post-BESS profiles where the customer changes **tariff class** mid-year (impossible per WP rules anyway — annual minimum on most).
 - Tax (GST, depreciation, ITC if applicable). Optional: add a flag for "include depreciation tax shield" later.
-- Multi-site portfolio optimisation.
+- Multi-site portfolio optimisation. (Batch runs — CLI and web §17 — size
+  each site **independently**; there is no joint optimisation across sites.)
 - Real-time control / forecasting algorithms (only post-hoc dispatch).
 - Reactive power dispatch by BESS (assume PF unchanged on grid imports post-BESS — recompute kVAh from kWh × tan(arccos(PF))).
 - Embedded networks, parent-child meter aggregation.
@@ -1941,6 +1962,7 @@ These are starter values for the shipped YAML template (§5A.2) and for `domain/
 ## 15. Notes specifically for the implementing agent
 
 - **Active price list FY**: the tool runs on the **2026/27** Western Power Price List (effective 1 July 2026). All network calculations, all exports, and the TUI home screen must declare this. The prior **2025/26** list stays vendored for multi-year replay (reachable via `use_price_list_fy`); do not regress the default by accident.
+- **The active-FY price-list state is thread-local** (`cost_stack/network.py`). Parallel batch sites (§17.4) each run a 20-year replay that briefly redirects to future FYs (falling back to escalation on `FileNotFoundError`); a module-level global here poisons concurrent sites' rate lookups. Any new mutable module-level state on a sweep code path must likewise be thread-local or locked.
 - **Do not silently coerce or fill missing intervals.** Energy bills are wrong-by-orders-of-magnitude if you do. Always require explicit user action.
 - **30-min vs kW**: a 30-min interval of 10 kWh = 20 kW average power. The repo uses kWh throughout; we follow suit, converting to kW only for IRCR demand allocation and BESS power limits.
 - **Time zone**: AWST, no DST. Use tz-naive timestamps end-to-end; add an assertion early.
@@ -1961,3 +1983,150 @@ Most input questions raised during spec development have been resolved (see git 
 5. **Year-N re-dispatch**: spec uses year-1 dispatch pattern replayed across project life. When TOU escalation is asymmetric >20%, a periodic re-dispatch (e.g. every 5 years) would improve accuracy. Defer to a future version; the spec already includes a warning when the asymmetry condition is met.
 
 All other items raised during spec development are resolved and reflected in §2, §5, §5A, §7, §12, and the YAML template.
+
+---
+
+## 17. Self-hosted web app (`web/`) — site-first architecture
+
+Added after the v1 build: a FastAPI + HTMX + SQLite front end (`wem-web`)
+over the same engine. Server-rendered Jinja2 with HTMX partials — no SPA, no
+build step. This section is the architecture of record for the **site-first
+workflow** that replaced the original transient upload-and-run flow.
+
+### 17.1 Entities and schema (v2, `web/db.py`)
+
+Raw SQL, no ORM. WAL mode, `foreign_keys=ON`, single writer. Tables:
+
+- `users`, `sessions` — argon2 password hashes, DB-backed cookie sessions.
+- `assumption_versions` — versioned global cost-stack YAML; the active
+  version is pinned to each new sizing run (`overrides_yaml` for per-run
+  divergence).
+- `sites` — **the unit of import**: `name`, `nmi`, `source_type`
+  (NEM12/CSV), `load_filename`, preview metadata (`annual_mwh`,
+  `period_start/end`), and standing data as first-class columns
+  (`voltage`, `power_factor`, `tni`, `distance_to_substation_km`,
+  `cmd_kva`). The load file lives durably at `DATA_DIR/sites/<id>/` —
+  **exactly one file per dir** (the job executor picks `files[0]`).
+- `batches` + `batch_sites` (join, `position`-ordered, `ON DELETE
+  CASCADE`) — named groups of sites. Membership writes verify every site
+  belongs to the batch owner (admins exempt).
+- `jobs` — the single unit of work, discriminated by
+  `(function ∈ sizing|tariff, kind ∈ single|batch)`, plus nullable
+  provenance FKs `site_id` / `batch_id` (`ON DELETE SET NULL` — deleting a
+  Site/Batch keeps run history).
+
+Migrations are **additive only**: idempotent `CREATE TABLE IF NOT EXISTS`
+plus `PRAGMA table_info`-guarded `ALTER TABLE ADD COLUMN`, gated on
+`PRAGMA user_version` (v1 → v2 adds the three site/batch tables and the two
+`jobs` columns without rewriting rows).
+
+### 17.2 Site-first workflow
+
+1. **Import → Site.** Uploads stage under `uploads/<uuid>/`; the preview
+   parses the file exactly as a run would (coverage check, NMI listing for
+   multi-NMI NEM12 with an HTMX re-preview on selection). Creating the Site
+   copies the file into the durable site dir and consumes the staging dir.
+   **Bulk import**: loose files or a ZIP (one folder per site) → one Site
+   per project with editable names, default standing data, and an optional
+   auto-created Batch. Multi-NMI files are rejected in bulk (import
+   individually to pick the meter).
+2. **Runs launch from Sites or Batches**, never from raw uploads. Single
+   runs: `input_dir` = the site dir (durable → re-run always works);
+   standing data prefills from the Site into the form and travels in
+   `params_json.standing` (a `SiteStandingData` kwargs dict). Tariff and
+   sizing share the same standing record.
+3. **Batch runs snapshot a manifest.** `write_manifest` serialises the
+   batch's membership at queue time to
+   `batch_inputs/<uuid>/manifest.json`: per site — sanitised deduped
+   project name, absolute load path (referencing the site dir, **never
+   copied**), NMI, and standing kwargs. The job's `input_dir` points at the
+   manifest dir. *Re-run* replays the same manifest (frozen membership +
+   standing, live load data); a since-deleted site fails as one isolated
+   project while the rest run.
+4. **Deletion guards**: a Site cannot be deleted while it belongs to a
+   Batch or has an active run; a Batch cannot be deleted mid-run. History
+   survives via `ON DELETE SET NULL`.
+5. **Hygiene**: `prune_batch_inputs` at startup removes manifest dirs not
+   referenced by any job's `input_dir` and upload staging dirs older than
+   24 h that no job references.
+
+### 17.3 Execution model — bounded parallelism
+
+All CPU-heavy work runs in **worker processes** (the sweep's
+`ProcessPoolExecutor`); orchestration is in-process threads:
+
+- A pool of `MAX_CONCURRENT_JOBS` worker threads claims queued jobs
+  (atomic `UPDATE … WHERE status='queued'` + rowcount check).
+- A batch job fans its sites across `BATCH_SITE_WORKERS` threads
+  (`run_batch(projects=[BatchProject(...)], site_workers=…)`) — each
+  project is loaded with **its own NMI** and priced under **its own
+  `SiteStandingData`**.
+- One process-wide `WorkerBudget(WORKER_BUDGET)`
+  (`utils/concurrency.py`) caps total live sweep processes: every sweep
+  reserves its `SWEEP_WORKERS` permits up front. `reserve(n)` is an
+  **atomic all-or-nothing multi-permit acquisition** on a `Condition` —
+  taking permits one at a time deadlocks (two threads each holding half).
+  Oversized requests clamp to the budget. Invariant: the three knobs
+  multiply out beneath the budget; the budget is the hard cap.
+- **Cancellation** is cooperative: the progress callback polls
+  `cancel_requested` and raises `JobCancelled` (subclass of the core
+  `RunCancelled`), which `run_batch` re-raises instead of recording as a
+  project failure; queued site futures are cancelled.
+- **Progress** (`_Progress`) is thread-safe (one lock around log append +
+  row update). Batch jobs derive `progress_pct` **only** from the
+  `site_done [done/N]` counter — per-cell percentages from concurrently
+  running sweeps would make the bar jitter between sites. Per-site
+  messages are `[site-name]`-prefixed; finished sites stream into
+  `result_json` (`partial: true`) so the job page renders a live
+  checklist mid-run.
+- **uvicorn stays at `--workers 1`**: the job pool is in-process and
+  SQLite has a single writer.
+- Thread-safety prerequisite: the active price-list FY is thread-local
+  (§15) — required for concurrent multi-FY replays.
+
+### 17.4 Engine extensions backing the web layer
+
+- `api.run_sizing_sweep(site_standing=SiteStandingData | None)` — full
+  standing record wins over the `voltage`/`power_factor` scalars; flows
+  into tariff eligibility/pricing and `assumptions.json`'s `site` block.
+- `batch.run_batch(projects=[BatchProject] | batch_inputs=dir, …)` —
+  explicit specs (name, load_path, nmi, standing) or the CLI dir-scan
+  fallback; `site_workers`, `worker_budget`, `on_project_done` as above.
+  Serial defaults preserve CLI behaviour exactly.
+
+### 17.5 Configuration (env-driven, `web/config.py`)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DATA_DIR` | `./web_data` | single writable root (DB, `sites/`, `batch_inputs/`, outputs) |
+| `SECRET_KEY` | `dev-insecure` | session-cookie signing |
+| `COOKIE_SECURE` | `0` | set `1` behind TLS |
+| `SWEEP_WORKERS` | `1` | processes per sizing sweep |
+| `MAX_CONCURRENT_JOBS` | `2` | job worker threads |
+| `BATCH_SITE_WORKERS` | `0` = auto (`budget // sweep`) | parallel sites per batch job |
+| `WORKER_BUDGET` | CPU count | hard cap on live sweep processes |
+
+### 17.6 Theming — single palette source
+
+`branding.py` is the **only** place colour values live. Consumers:
+`/static/tokens.css` (rendered from it at request time; light + dark token
+sets — dark applies on `data-theme="dark"` or OS preference, persisted via
+`localStorage` with a before-paint guard), `static/app.css` (uses only
+`var()` tokens), `io/exporters.py` (HTML report styles, inline SVG/JS
+charts, xlsx fills via `hex6()` bare-RRGGBB, PDF colours), and `batch.py`'s
+cross-project summary. Reports remain standalone light-theme documents.
+**No hex literals in new UI or exporter code** — source from `branding.py`.
+
+### 17.7 Acceptance criteria
+
+- `pytest tests/web` green, including: v1→v2 migration preserves seeded
+  jobs rows and is idempotent; batch runs record **each site's own
+  standing data** in its `assumptions.json`; a multi-NMI NEM12 site runs
+  inside a batch; `WorkerBudget` serialises two `reserve(3)` calls on a
+  budget of 4 without deadlock; two stub jobs execute concurrently;
+  cancelling a parallel batch ends `cancelled` (not "succeeded with
+  failures"); `prune_batch_inputs` removes orphans and keeps referenced
+  dirs.
+- The e2e smoke drives the real UI flow: upload → Site → run sizing and
+  tariff → ZIP download; batch of two sites → per-site table +
+  cross-site summary.
