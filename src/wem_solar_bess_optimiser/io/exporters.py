@@ -18,7 +18,11 @@ from typing import Any, Optional
 import numpy as np
 import pandas as pd
 
-from .. import ACTIVE_FY_PRICE_LIST, __version__
+from .. import ACTIVE_FY_PRICE_LIST, __version__, branding
+from ..branding import (
+    BRAND, BRAND_LIGHT, BRAND_BG, ACCENT, INK, MUTED, LINE, BG,
+    GOOD, GOOD_BG, BAD, WARN, WARN_BG, CHART_SERIES, hex6,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -86,8 +90,8 @@ def _write_cashflow_xlsx(
     # ------------------------------------------------------------------
     # Shared styles
     # ------------------------------------------------------------------
-    BRAND = "1E3A8A"
-    BRAND_BG = "EFF6FF"
+    BRAND = hex6(branding.BRAND)
+    BRAND_BG = hex6(branding.BRAND_BG)
     SECTION_BG = "F1F5F9"
     LINE_GREY = "CBD5E1"
 
@@ -97,7 +101,7 @@ def _write_cashflow_xlsx(
     label_font = Font(name="Calibri", size=10)
     label_bold = Font(name="Calibri", size=10, bold=True)
     value_font = Font(name="Calibri", size=10)
-    muted_font = Font(name="Calibri", size=10, italic=True, color="64748B")
+    muted_font = Font(name="Calibri", size=10, italic=True, color=hex6(MUTED))
 
     header_fill = PatternFill("solid", fgColor=BRAND)
     section_fill = PatternFill("solid", fgColor=SECTION_BG)
@@ -409,7 +413,7 @@ def _write_cashflow_xlsx(
             lc.border = bottom_border
             vc.border = bottom_border
         elif "discount" in k:
-            vc.font = Font(name="Calibri", size=10, color="047857")  # green
+            vc.font = Font(name="Calibri", size=10, color=hex6(GOOD))  # green
         if not is_total:
             total_cap += float(v or 0.0)
         rownum += 1
@@ -523,7 +527,7 @@ def _write_cashflow_xlsx(
                 c.font = Font(
                     name="Calibri", size=10,
                     bold=is_chosen,
-                    color="047857" if t.get("eligible") else "B91C1C",
+                    color=hex6(GOOD) if t.get("eligible") else hex6(BAD),
                 )
         rownum += 1
     ta.column_dimensions["A"].width = 10
@@ -3208,6 +3212,29 @@ _MODAL_SCRIPT = """
 </script>
 """
 
+# Brand-family colour literals inside the embedded chart/JS script are sourced
+# from the canonical palette (wem_solar_bess_optimiser.branding) via a
+# post-definition substitution pass, so the script itself stays a plain string.
+_MODAL_SCRIPT = (
+    _MODAL_SCRIPT
+    # Debt-service chart: the "negative" bars must stay visually distinct from
+    # the teal positive bars, so map this second series onto a neutral chart
+    # slate rather than collapsing it onto BRAND with the positive series.
+    .replace("negColor: '#1e3a8a'", f"negColor: '{CHART_SERIES[2]}'")
+    .replace("#1e3a8a", BRAND)
+    .replace("#0f766e", BRAND)
+    .replace("#0d9488", BRAND_LIGHT)
+    .replace("#eff6ff", BRAND_BG)
+    .replace("#0f172a", INK)
+    .replace("#64748b", MUTED)
+    .replace("#e2e8f0", LINE)
+    .replace("#059669", GOOD)
+    .replace("#f97316", ACCENT)
+    .replace("#f59e0b", ACCENT)
+    .replace("#b45309", ACCENT)
+    .replace("#b91c1c", BAD)
+)
+
 
 _SORT_SCRIPT = """
 <script>
@@ -3563,6 +3590,29 @@ _HTML_STYLE = """
   .cf-bar:hover { fill-opacity: 1.0; stroke: #0f172a; stroke-width: 1; }
 </style>
 """
+
+# The report stylesheet stays a plain literal (brace-escaping a whole CSS block
+# is error-prone); brand-family colours are swapped in from the canonical
+# palette here. Neutral slates (#cbd5e1, #f1f5f9), the indigo "baseline" badge
+# and the darker green button-hover (#065f46) are intentionally left as-is.
+_HTML_STYLE = (
+    _HTML_STYLE
+    .replace("#1e3a8a", BRAND)
+    .replace("#3b82f6", BRAND_LIGHT)
+    .replace("#2563eb", BRAND_LIGHT)
+    .replace("#eff6ff", BRAND_BG)
+    .replace("#dbeafe", BRAND_BG)
+    .replace("#0f172a", INK)
+    .replace("#64748b", MUTED)
+    .replace("#e2e8f0", LINE)
+    .replace("#f8fafc", BG)
+    .replace("#047857", GOOD)
+    .replace("#166534", GOOD)
+    .replace("#dcfce7", GOOD_BG)
+    .replace("#b91c1c", BAD)
+    .replace("#fef3c7", WARN_BG)
+    .replace("#92400e", WARN)
+)
 
 
 def _kpi(label: str, value: str, sub: str = "", tone: str = "") -> str:
@@ -4158,7 +4208,7 @@ def _render_html(
             delta = (gim - 1.0) * 100.0
             sign = "+" if delta >= 0 else ""
             gim_summary = (
-                f" · <span style='color:#b91c1c;font-weight:600;'>"
+                f" · <span style='color:{BAD};font-weight:600;'>"
                 f"Grid-import cost sensitivity: {sign}{delta:.1f}%</span>"
             )
         assumptions_html = (
@@ -4203,7 +4253,7 @@ def _render_html(
         f"The <b>Dev. PPA min/max</b> and <b>Dev. feasible?</b> columns come from the "
         f"stage-2 developer overlay (see the explanation immediately below).</p>"
         f"<details class='note' style='margin:6px 0 14px; padding:8px 12px; "
-        f"background:#f8fafc; border-left:3px solid #1e3a8a;'>"
+        f"background:{BG}; border-left:3px solid {BRAND};'>"
         f"<summary style='cursor:pointer; font-weight:600;'>Two IRRs: Self-funded "
         f"Project IRR (stage 1) vs Developer Project IRR (stage 2)</summary>"
         f"<p style='margin:6px 0 0;'><b>Self-funded Project IRR</b> (the "
@@ -4222,7 +4272,7 @@ def _render_html(
         f"acceptable return while still leaving the customer with savings?</i></p>"
         f"</details>"
         f"<details class='note' style='margin:6px 0 14px; padding:8px 12px; "
-        f"background:#f8fafc; border-left:3px solid #1e3a8a;'>"
+        f"background:{BG}; border-left:3px solid {BRAND};'>"
         f"<summary style='cursor:pointer; font-weight:600;'>Dispatch &amp; "
         f"export accounting</summary>"
         f"<p style='margin:6px 0 0;'><b>BESS dispatch</b> is rule-based by "
@@ -4278,12 +4328,12 @@ def _render_pdf(
     styles = getSampleStyleSheet()
     h1 = ParagraphStyle(
         "h1", parent=styles["Heading1"],
-        textColor=colors.HexColor("#1e3a8a"),
+        textColor=colors.HexColor(BRAND),
         fontName="Helvetica-Bold", fontSize=18, spaceAfter=4,
     )
     h2 = ParagraphStyle(
         "h2", parent=styles["Heading2"],
-        textColor=colors.HexColor("#1e3a8a"),
+        textColor=colors.HexColor(BRAND),
         fontName="Helvetica-Bold", fontSize=12, spaceBefore=14, spaceAfter=6,
     )
     body = ParagraphStyle("body", parent=styles["BodyText"], fontSize=9, leading=12)
@@ -4291,7 +4341,7 @@ def _render_pdf(
         "cell_body", parent=styles["BodyText"], fontSize=7.5, leading=9.5,
     )
     muted = ParagraphStyle(
-        "muted", parent=body, textColor=colors.HexColor("#64748b"), fontSize=8,
+        "muted", parent=body, textColor=colors.HexColor(MUTED), fontSize=8,
     )
 
     # Landscape A4 = 297×210 mm. With 14mm margins → 269mm usable width,
@@ -4342,9 +4392,9 @@ def _render_pdf(
     t = Table(kpi_rows, colWidths=[55 * mm, 105 * mm])
     t.setStyle(TableStyle([
         ("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
-        ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#e2e8f0")),
-        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#eff6ff")),
-        ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor("#1e3a8a")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.HexColor(LINE)),
+        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor(BRAND_BG)),
+        ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor(BRAND)),
         ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
         ("FONTNAME", (1, 0), (1, -1), "Helvetica"),
         ("FONTSIZE", (0, 0), (-1, -1), 9),
@@ -4383,15 +4433,15 @@ def _render_pdf(
     t2_col_w = page_w / max(1, len(available))
     t2 = Table([head] + body_rows, colWidths=[t2_col_w] * len(available), repeatRows=1)
     t2.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eff6ff")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(BRAND_BG)),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor(BRAND)),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
         ("FONTSIZE", (0, 0), (-1, -1), 8),
         ("ALIGN", (0, 0), (-1, -1), "LEFT"),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
-        ("INNERGRID", (0, 0), (-1, -1), 0.2, colors.HexColor("#e2e8f0")),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+        ("INNERGRID", (0, 0), (-1, -1), 0.2, colors.HexColor(LINE)),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor(BG)]),
         ("TOPPADDING", (0, 0), (-1, -1), 4),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))
@@ -4425,9 +4475,9 @@ def _render_pdf(
                 Paragraph(f"<b>{title}</b>", body),
                 Table(rows_a, colWidths=[label_w, value_w], style=TableStyle([
                     ("BOX", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
-                    ("INNERGRID", (0, 0), (-1, -1), 0.2, colors.HexColor("#e2e8f0")),
-                    ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#eff6ff")),
-                    ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor("#1e3a8a")),
+                    ("INNERGRID", (0, 0), (-1, -1), 0.2, colors.HexColor(LINE)),
+                    ("BACKGROUND", (0, 0), (0, -1), colors.HexColor(BRAND_BG)),
+                    ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor(BRAND)),
                     ("FONTSIZE", (0, 0), (-1, -1), 7.5),
                     ("ALIGN", (1, 0), (1, -1), "LEFT"),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
