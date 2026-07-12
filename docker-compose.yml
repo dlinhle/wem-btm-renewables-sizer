@@ -6,7 +6,20 @@ services:
     environment:
       SECRET_KEY: ${SECRET_KEY:-change-me}
       DATA_DIR: /data
-      # Process-level parallelism per sweep (cells are independent).
+      # --- Bounded parallelism -------------------------------------------
+      # WORKER_BUDGET is the hard global cap on live sweep worker processes
+      # across every running job (defaults to the container's CPU count).
+      # The other knobs multiply out beneath it:
+      #   MAX_CONCURRENT_JOBS x BATCH_SITE_WORKERS x SWEEP_WORKERS
+      # and the budget throttles whatever exceeds it, so oversubscription
+      # is impossible — these just shape how the budget is spent.
+      WORKER_BUDGET: "${WORKER_BUDGET:-8}"
+      # Jobs executing at once (worker threads).
+      MAX_CONCURRENT_JOBS: "2"
+      # Sites running in parallel inside one batch job.
+      # Unset/0 = auto (WORKER_BUDGET // SWEEP_WORKERS).
+      BATCH_SITE_WORKERS: "0"
+      # Worker processes per sizing sweep (cells are independent).
       SWEEP_WORKERS: "4"
       # Set to "1" when serving over HTTPS (TLS-terminating proxy).
       COOKIE_SECURE: "0"
