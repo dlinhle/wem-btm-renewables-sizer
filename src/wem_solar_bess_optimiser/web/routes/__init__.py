@@ -6,12 +6,22 @@ from fastapi import FastAPI
 
 
 def register_routes(app: FastAPI) -> None:
-    from . import admin_users, assumptions_routes, auth_routes, jobs_routes, submit
+    from . import (
+        admin_users,
+        assumptions_routes,
+        auth_routes,
+        batches_routes,
+        jobs_routes,
+        sites_routes,
+        submit,
+    )
 
     app.include_router(auth_routes.router)
     app.include_router(admin_users.router)
     app.include_router(assumptions_routes.router)
     app.include_router(submit.router)
+    app.include_router(sites_routes.router)
+    app.include_router(batches_routes.router)
     app.include_router(jobs_routes.router)
 
 

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}New site — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>New site</h1>
+    <p class="lede">Upload the site's load data, name it, and set its standing data —
+    the site is then reusable for every sizing and tariff run.</p>
+  </div>
+</div>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<div class="card">
+  <h3>1 · Load data</h3>
+  <p class="muted">CSV (<code>Interval_Start,kWh</code>) or NEM12 (<code>.dat</code>/<code>.nem12</code>/<code>.csv</code>).
+  Needs 12 contiguous months of 30-minute data. Multi-NMI NEM12 files: pick the NMI after upload.</p>
+  <form id="upload-form" hx-post="/upload/single" hx-encoding="multipart/form-data"
+        hx-target="#upload-result" hx-indicator="#upload-busy">
+    <input type="hidden" name="form_id" value="site-form">
+    <div class="toolbar">
+      <input type="file" name="file" accept=".csv,.dat,.nem12" required style="max-width:340px">
+      <button type="submit">Upload &amp; check</button>
+      <span id="upload-busy" class="htmx-indicator muted">parsing…</span>
+    </div>
+  </form>
+  <div id="upload-result"></div>
+</div>
+
+<form id="site-form" method="post" action="/sites">
+<div class="card">
+  <h3>2 · Site details</h3>
+  <div class="field">
+    <label>Site name</label>
+    <input type="text" name="name" placeholder="e.g. Acme Depot — Kewdale" required>
+  </div>
+  {% set std = {'voltage': 'LV', 'power_factor': 0.9, 'tni': 'WMUR', 'distance_km': 0.0, 'cmd_kva': none} %}
+  {% include "partials/standing_fields.html" %}
+  <p class="muted">Standing data feeds both functions: voltage &amp; power factor shape kVA/demand
+  charges; TNI, distance and contract max demand drive tariff eligibility. Override per run if needed.</p>
+</div>
+<button type="submit">Create site</button>
+</form>
+{% endblock %}

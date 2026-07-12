@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Run sizing · {{ site.name }} — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Run sizing — {{ site.name }}</h1>
+    <p class="lede">Sweep solar + BESS configurations against this site's load:
+    year-1 savings, 20-year NPV/IRR, developer PPA overlay, full report.</p>
+    <div class="chips">
+      {% if site.nmi %}<span class="chip">NMI <b>{{ site.nmi }}</b></span>{% endif %}
+      {% if site.annual_mwh is not none %}<span class="chip">Annual <b>{{ site.annual_mwh|num(1) }} MWh</b></span>{% endif %}
+      <span class="chip">{{ site.period_start }} → {{ site.period_end }}</span>
+    </div>
+  </div>
+</div>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<form id="run-form" method="post" action="/sites/{{ site.id }}/run/sizing">
+<div class="card">
+  <div class="field">
+    <label>Run name <span class="muted">(optional)</span></label>
+    <input type="text" name="name" placeholder="e.g. {{ site.name }} FY27 sweep">
+  </div>
+</div>
+
+{% with single = true, auto_range_on = false %}{% include "partials/sizing_params.html" %}{% endwith %}
+
+<div class="card">
+  <details>
+    <summary>Standing data for this run (prefilled from the site)</summary>
+    <div style="margin-top:14px">
+      {% set std = {'voltage': site.voltage, 'power_factor': site.power_factor,
+                    'tni': site.tni, 'distance_km': site.distance_to_substation_km,
+                    'cmd_kva': site.cmd_kva} %}
+      {% include "partials/standing_fields.html" %}
+      <p class="muted">Overrides apply to this run only — edit the site to change the saved values.</p>
+    </div>
+  </details>
+</div>
+
+<button type="submit">Queue sizing run</button>
+</form>
+{% endblock %}

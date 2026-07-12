@@ -30,16 +30,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_schema(settings.db_path)
         assumptions_svc.seed_default_version(settings)
         jobs_svc.recover_orphans(settings)
-        thread, stop = jobs_svc.start_worker(settings)
+        pruned = jobs_svc.prune_batch_inputs(settings)
+        if pruned:
+            log.info("pruned %d orphaned input dir(s)", pruned)
+        threads, stop = jobs_svc.start_workers(settings)
         app.state.worker_stop = stop
         _startup_checks()
         yield
         stop.set()
-        thread.join(timeout=5)
+        for thread in threads:
+            thread.join(timeout=5)
 
     app = FastAPI(title="WEM BTM Renewables Sizer", lifespan=lifespan)
     app.state.settings = settings
     app.state.templates = _build_templates()
+
+    # Registered before the /static mount so it isn't shadowed: the design
+    # tokens are rendered from branding.py (single source of truth), not a
+    # file on disk.
+    @app.get("/static/tokens.css", include_in_schema=False)
+    def tokens_css():
+        from fastapi.responses import Response
+
+        from .. import branding
+
+        return Response(branding.tokens_css(), media_type="text/css")
+
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="static")
 
     from .routes import register_routes

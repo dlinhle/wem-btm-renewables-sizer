@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Sites — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Sites</h1>
+    <p class="lede">Each site stores one load profile plus its standing data —
+    import once, run sizing and tariff checks any number of times.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/sites/new">New site</a>
+    <a class="btn btn-secondary" href="/sites/import">Import multiple</a>
+  </div>
+</div>
+
+{% if sites %}
+<div class="table-wrap">
+<table>
+  <thead><tr>
+    <th>Name</th><th>NMI</th><th>Source</th><th class="num">Annual MWh</th>
+    <th>Period</th><th>Voltage</th><th>TNI</th><th class="num">Runs</th>
+    <th class="num">Batches</th>{% if user.role == 'admin' %}<th>Owner</th>{% endif %}
+  </tr></thead>
+  <tbody>
+  {% for s in sites %}
+    <tr>
+      <td><a href="/sites/{{ s.id }}">{{ s.name }}</a></td>
+      <td class="muted">{{ s.nmi or '—' }}</td>
+      <td class="muted">{{ s.source_type }}</td>
+      <td class="num">{{ s.annual_mwh|num(1) if s.annual_mwh is not none else '—' }}</td>
+      <td class="muted">{{ s.period_start }} → {{ s.period_end }}</td>
+      <td>{{ s.voltage }}</td>
+      <td class="muted">{{ s.tni }}</td>
+      <td class="num">{{ s.run_count }}</td>
+      <td class="num">{{ s.batch_count }}</td>
+      {% if user.role == 'admin' %}<td class="muted">{{ s.username }}</td>{% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty">
+  <span class="glyph">📈</span>
+  No sites yet. Import a CSV or NEM12 interval-data file to create your first site.
+  <div>
+    <a class="btn" href="/sites/new">New site</a>
+    <a class="btn btn-secondary" href="/sites/import">Import multiple</a>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

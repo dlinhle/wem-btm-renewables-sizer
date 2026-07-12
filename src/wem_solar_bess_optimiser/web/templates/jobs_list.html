@@ -1,23 +1,35 @@
 {% extends "base.html" %}
 {% block title %}Runs — WEM Sizer{% endblock %}
 {% block content %}
-<h1>Runs</h1>
+<div class="page-head">
+  <div>
+    <h1>Runs</h1>
+    <p class="lede">Every sizing sweep and tariff optimisation, newest first.
+    Launch new runs from a <a href="/sites">Site</a> or <a href="/batches">Batch</a>.</p>
+  </div>
+</div>
 <div class="toolbar">
-  <a class="btn btn-sm {% if function %}btn-secondary{% endif %}" href="/jobs">All</a>
-  <a class="btn btn-sm {% if function != 'sizing' %}btn-secondary{% endif %}" href="/jobs?function=sizing">Sizing</a>
-  <a class="btn btn-sm {% if function != 'tariff' %}btn-secondary{% endif %}" href="/jobs?function=tariff">Tariff</a>
+  <a class="btn btn-sm {% if function %}btn-ghost{% endif %}" href="/jobs">All</a>
+  <a class="btn btn-sm {% if function != 'sizing' %}btn-ghost{% endif %}" href="/jobs?function=sizing">Sizing</a>
+  <a class="btn btn-sm {% if function != 'tariff' %}btn-ghost{% endif %}" href="/jobs?function=tariff">Tariff</a>
 </div>
 {% if jobs %}
+<div class="table-wrap">
 <table>
-  <thead><tr><th>#</th><th>Name</th><th>Function</th><th>Kind</th><th>Status</th>
+  <thead><tr><th>#</th><th>Name</th><th>Source</th><th>Function</th><th>Status</th>
   <th>Progress</th><th>Owner</th><th>Created</th><th>Finished</th></tr></thead>
   <tbody>
   {% for j in jobs %}
     <tr>
       <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
       <td><a href="/jobs/{{ j.id }}">{{ j.name }}</a></td>
+      <td>
+        {% if j.site_id and j.site_name %}<a href="/sites/{{ j.site_id }}">{{ j.site_name }}</a>
+        {% elif j.batch_id and j.batch_name %}<a href="/batches/{{ j.batch_id }}">{{ j.batch_name }}</a> <span class="muted">(batch)</span>
+        {% elif j.kind == 'batch' %}<span class="muted">ad-hoc batch</span>
+        {% else %}<span class="muted">—</span>{% endif %}
+      </td>
       <td>{{ 'Sizing' if j.function == 'sizing' else 'Tariff' }}</td>
-      <td>{{ j.kind }}</td>
       <td><span class="badge {{ j.status }}">{{ j.status }}</span></td>
       <td class="muted">{% if j.progress_pct is not none and j.status == 'running' %}{{ j.progress_pct|round|int }}%{% endif %}</td>
       <td class="muted">{{ j.username }}</td>
@@ -27,7 +39,12 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% else %}
-<p class="muted">No runs yet.</p>
+<div class="empty">
+  <span class="glyph">▶</span>
+  No runs yet — start one from a site or batch.
+  <div><a class="btn" href="/sites">Go to sites</a></div>
+</div>
 {% endif %}
 {% endblock %}

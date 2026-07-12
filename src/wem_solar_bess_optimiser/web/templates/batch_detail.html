@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}{{ batch.name }} — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ batch.name }}</h1>
+    <div class="chips">
+      <span class="chip">Batch of <b>{{ members|length }}</b> site(s)</span>
+      <span class="chip">Created {{ batch.created_at }}</span>
+    </div>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/batches/{{ batch.id }}/run/sizing">Run sizing</a>
+    <a class="btn btn-secondary" href="/batches/{{ batch.id }}/run/tariff">Run tariff</a>
+  </div>
+</div>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<div class="card">
+  <h3>Sites in this batch</h3>
+  {% if members %}
+  <div class="table-wrap" style="box-shadow:none">
+  <table>
+    <thead><tr><th>Site</th><th>NMI</th><th class="num">Annual MWh</th>
+    <th>Voltage</th><th>TNI</th><th class="num">PF</th><th></th></tr></thead>
+    <tbody>
+    {% for s in members %}
+      <tr>
+        <td><a href="/sites/{{ s.id }}">{{ s.name }}</a></td>
+        <td class="muted">{{ s.nmi or '—' }}</td>
+        <td class="num">{{ s.annual_mwh|num(1) if s.annual_mwh is not none else '—' }}</td>
+        <td>{{ s.voltage }}</td>
+        <td class="muted">{{ s.tni }}</td>
+        <td class="num">{{ s.power_factor }}</td>
+        <td>
+          <form method="post" action="/batches/{{ batch.id }}/sites/{{ s.id }}/remove">
+            <button type="submit" class="btn-ghost btn-sm">Remove</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="muted">Runs use each site's <strong>own</strong> standing data (voltage, PF,
+  TNI, distance, CMD) — snapshotted when you queue the run.</p>
+  {% else %}
+  <p class="muted">No sites yet — add some below.</p>
+  {% endif %}
+
+  {% if available %}
+  <details>
+    <summary>Add sites</summary>
+    <form method="post" action="/batches/{{ batch.id }}/sites" style="margin-top:10px">
+      <div class="choice-list">
+        {% for s in available %}
+        <div class="checkline">
+          <input type="checkbox" id="add-site-{{ s.id }}" name="site_ids" value="{{ s.id }}">
+          <label for="add-site-{{ s.id }}">{{ s.name }}
+            <span class="muted">{{ s.nmi or s.load_filename }}</span></label>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="toolbar"><button type="submit">Add selected</button></div>
+    </form>
+  </details>
+  {% endif %}
+</div>
+
+<h2>Runs for this batch</h2>
+{% if jobs %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>#</th><th>Name</th><th>Function</th><th>Status</th><th>Progress</th><th>Created</th><th>Finished</th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr>
+      <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
+      <td><a href="/jobs/{{ j.id }}">{{ j.name }}</a></td>
+      <td>{{ 'Sizing' if j.function == 'sizing' else 'Tariff' }}</td>
+      <td><span class="badge {{ j.status }}">{{ j.status }}</span></td>
+      <td class="muted">{% if j.progress_pct is not none and j.status == 'running' %}{{ j.progress_pct|round|int }}%{% endif %}</td>
+      <td class="muted">{{ j.created_at }}</td>
+      <td class="muted">{{ j.finished_at or '' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty">
+  <span class="glyph">▶</span>
+  This batch hasn't been run yet.
+  <div>
+    <a class="btn" href="/batches/{{ batch.id }}/run/sizing">Run sizing</a>
+    <a class="btn btn-secondary" href="/batches/{{ batch.id }}/run/tariff">Run tariff</a>
+  </div>
+</div>
+{% endif %}
+
+<details>
+  <summary>Batch settings</summary>
+  <div class="card" style="margin-top:10px">
+    <form method="post" action="/batches/{{ batch.id }}" class="toolbar">
+      <div class="field" style="margin:0; flex:1; max-width:360px">
+        <label>Rename batch</label>
+        <input type="text" name="name" value="{{ batch.name }}" required>
+      </div>
+      <button type="submit" class="btn-secondary" style="align-self:flex-end">Rename</button>
+    </form>
+    <form method="post" action="/batches/{{ batch.id }}/delete" style="margin-top:12px"
+          onsubmit="return confirm('Delete batch “{{ batch.name }}”? Sites and past run outputs are kept.')">
+      <button type="submit" class="btn-danger">Delete batch</button>
+      <span class="muted">Sites themselves are not deleted.</span>
+    </form>
+  </div>
+</details>
+{% endblock %}

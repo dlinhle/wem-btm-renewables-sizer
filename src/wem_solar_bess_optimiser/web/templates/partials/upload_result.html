@@ -1,3 +1,6 @@
+{# Single-file upload preview. `form_id` names the form the hidden inputs
+   bind to (HTML form= attribute) — default: the New Site page's form. #}
+{% set form_id = form_id or "site-form" %}
 {% if error %}
 <div class="error">{{ error }}</div>
 {% endif %}
@@ -9,18 +12,20 @@
 </div>
 {% endif %}
 {% if preview %}
-<input type="hidden" name="upload_id" value="{{ preview.upload_id }}" form="run-form">
+<input type="hidden" name="upload_id" value="{{ preview.upload_id }}" form="{{ form_id }}">
+<input type="hidden" name="form_id" value="{{ form_id }}">
 {% if preview.nmis|length > 1 %}
 <div class="field">
   <label>NMI ({{ preview.nmis|length }} found in NEM12 file)</label>
-  <select name="nmi" form="run-form"
-          hx-post="/upload/single/nmi" hx-target="#upload-result" hx-include="this,[name=upload_id]">
+  <select name="nmi" form="{{ form_id }}"
+          hx-post="/upload/single/nmi" hx-target="#upload-result"
+          hx-include="this,[name=upload_id],[name=form_id]">
     {% for n in preview.nmis %}
     <option value="{{ n }}" {% if n == preview.nmi %}selected{% endif %}>{{ n }}</option>
     {% endfor %}
   </select>
 </div>
 {% elif preview.nmi %}
-<input type="hidden" name="nmi" value="{{ preview.nmi }}" form="run-form">
+<input type="hidden" name="nmi" value="{{ preview.nmi }}" form="{{ form_id }}">
 {% endif %}
 {% endif %}

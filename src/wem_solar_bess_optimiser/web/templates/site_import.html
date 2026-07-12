@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Import sites — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Import multiple sites</h1>
+    <p class="lede">Upload several load files (or a ZIP with one folder per site) —
+    each becomes a named Site. Optionally group them straight into a new Batch.</p>
+  </div>
+</div>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+{% if created is defined and created %}
+<div class="ok">{{ created }} site(s) imported{% if batch_id %} —
+  <a href="/batches/{{ batch_id }}">view the new batch</a>{% endif %}.</div>
+{% endif %}
+{% if errors %}
+<div class="error">
+  Some files could not be imported:
+  <ul style="margin:6px 0 0 18px">
+  {% for project, msg in errors %}<li><strong>{{ project }}</strong>: {{ msg }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3>1 · Load files</h3>
+  <form id="upload-form" hx-post="/upload/batch" hx-encoding="multipart/form-data"
+        hx-target="#upload-result" hx-indicator="#upload-busy">
+    <div class="toolbar">
+      <input type="file" name="files" accept=".csv,.dat,.nem12,.zip" multiple required style="max-width:340px">
+      <button type="submit">Upload &amp; preview</button>
+      <span id="upload-busy" class="htmx-indicator muted">extracting…</span>
+    </div>
+  </form>
+  <div id="upload-result"></div>
+</div>
+
+<form id="site-import-form" method="post" action="/sites/import">
+<div class="card">
+  <h3>2 · Import</h3>
+  <div class="field">
+    <label>Also create a batch containing these sites <span class="muted">(optional)</span></label>
+    <input type="text" name="batch_name" placeholder="e.g. FY27 logistics portfolio">
+  </div>
+</div>
+<button type="submit">Import sites</button>
+</form>
+{% endblock %}

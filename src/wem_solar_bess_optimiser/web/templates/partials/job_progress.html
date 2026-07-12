@@ -3,7 +3,7 @@
   <div class="toolbar">
     <span class="badge {{ job.status }}">{{ job.status }}</span>
     {% if job.cancel_requested and job.status == 'running' %}
-      <span class="muted">cancelling… (finishes the in-flight cell first)</span>
+      <span class="muted">cancelling… (running sites stop at their next checkpoint)</span>
     {% endif %}
   </div>
   {% if job.status == 'running' and job.progress_pct is not none %}
@@ -14,8 +14,21 @@
   {% if is_active %}
   <p class="muted">
     {% if job.progress_stage %}<strong>{{ job.progress_stage }}</strong> — {{ job.progress_msg }}
-    {% else %}Waiting for the worker to pick this job up…{% endif %}
+    {% else %}Waiting for a worker to pick this run up…{% endif %}
   </p>
+  {% if job.kind == 'batch' and result and result.projects %}
+  {# Live per-site checklist — streamed into result_json as sites finish. #}
+  <ul class="checklist">
+    {% for p in result.projects %}
+    <li>
+      <span class="dot {{ 'ok' if p.success else 'fail' }}">●</span>
+      <span class="who">{{ p.name }}</span>
+      <span class="muted">{% if not p.success %}{{ p.error }}{% elif p.tariff %}{{ p.tariff }}{% endif %}</span>
+      <span class="what">{% if p.best_npv_aud is not none %}NPV {{ p.best_npv_aud|aud }}{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
   {% endif %}
   {% if job.status == 'failed' and job.error %}
   <div class="error">{{ job.error }}</div>

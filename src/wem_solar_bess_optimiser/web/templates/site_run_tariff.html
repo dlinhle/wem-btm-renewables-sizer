@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Run tariff · {{ site.name }} — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Optimise WP tariff — {{ site.name }}</h1>
+    <p class="lede">Prices every eligible Western Power reference tariff against this
+    site's load and picks the cheapest. Runs in seconds.</p>
+    <div class="chips">
+      {% if site.nmi %}<span class="chip">NMI <b>{{ site.nmi }}</b></span>{% endif %}
+      {% if site.annual_mwh is not none %}<span class="chip">Annual <b>{{ site.annual_mwh|num(1) }} MWh</b></span>{% endif %}
+    </div>
+  </div>
+</div>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<form id="run-form" method="post" action="/sites/{{ site.id }}/run/tariff">
+<div class="card">
+  <div class="field">
+    <label>Run name <span class="muted">(optional)</span></label>
+    <input type="text" name="name" placeholder="e.g. {{ site.name }} tariff check">
+  </div>
+  <h3>Standing data (prefilled from the site)</h3>
+  {% set std = {'voltage': site.voltage, 'power_factor': site.power_factor,
+                'tni': site.tni, 'distance_km': site.distance_to_substation_km,
+                'cmd_kva': site.cmd_kva} %}
+  {% include "partials/standing_fields.html" %}
+  <div class="grid-3">
+    <div class="field"><label>FY end override <span class="muted">(blank = auto from data)</span></label>
+      <input type="text" name="fy_end" placeholder="e.g. 2027"></div>
+  </div>
+  <div class="checkline">
+    <input type="hidden" name="include_rt5_rt6" value="false">
+    <input type="checkbox" id="include_rt5_rt6" name="include_rt5_rt6" value="true" checked>
+    <label for="include_rt5_rt6">Include RT5/RT6 metered-demand tariffs (untick for forecast/synthetic loads)</label>
+  </div>
+  <div class="checkline">
+    <input type="hidden" name="exclude_demand_tariffs" value="false">
+    <input type="checkbox" id="exclude_demand_tariffs" name="exclude_demand_tariffs" value="true">
+    <label for="exclude_demand_tariffs">Energy-only (exclude all demand tariffs)</label>
+  </div>
+</div>
+<button type="submit">Run tariff optimisation</button>
+</form>
+{% endblock %}

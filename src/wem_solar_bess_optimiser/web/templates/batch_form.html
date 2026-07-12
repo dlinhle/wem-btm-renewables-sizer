@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}New batch — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>New batch</h1>
+    <p class="lede">Name the batch and pick the sites it contains. You can edit
+    membership later.</p>
+  </div>
+</div>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<form method="post" action="/batches">
+<div class="card">
+  <div class="field">
+    <label>Batch name</label>
+    <input type="text" name="name" placeholder="e.g. FY27 logistics portfolio" required>
+  </div>
+  <div class="field">
+    <label>Sites ({{ sites|length }} available)</label>
+    {% if sites %}
+    <div class="choice-list">
+      {% for s in sites %}
+      <div class="checkline">
+        <input type="checkbox" id="site-{{ s.id }}" name="site_ids" value="{{ s.id }}">
+        <label for="site-{{ s.id }}">{{ s.name }}
+          <span class="muted">{{ s.nmi or s.load_filename }} ·
+            {{ s.annual_mwh|num(1) if s.annual_mwh is not none else '?' }} MWh ·
+            {{ s.voltage }}</span></label>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">No sites yet — <a href="/sites/new">import one</a> or
+    <a href="/sites/import">import several</a> first.</p>
+    {% endif %}
+  </div>
+</div>
+<button type="submit" {% if not sites %}disabled{% endif %}>Create batch</button>
+</form>
+{% endblock %}

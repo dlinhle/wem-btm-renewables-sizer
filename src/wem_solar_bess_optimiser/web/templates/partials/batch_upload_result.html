@@ -1,15 +1,27 @@
+{# Bulk import preview: one row per detected site, names editable before
+   creation. Hidden inputs bind to the Import page's form. #}
 {% if error %}
 <div class="error">{{ error }}</div>
 {% endif %}
 {% if upload_id %}
-<div class="ok">{{ projects|length }} project(s) detected</div>
-<input type="hidden" name="upload_id" value="{{ upload_id }}" form="run-form">
+<div class="ok">{{ projects|length }} site(s) detected — adjust names, then import.</div>
+<input type="hidden" name="upload_id" value="{{ upload_id }}" form="site-import-form">
+<div class="table-wrap">
 <table>
-  <thead><tr><th>Project</th><th>Load file</th></tr></thead>
+  <thead><tr><th>Load file</th><th>Site name</th></tr></thead>
   <tbody>
   {% for name, file in projects %}
-    <tr><td>{{ name }}</td><td class="muted">{{ file }}</td></tr>
+    <tr>
+      <td class="muted">{{ file }}</td>
+      <td>
+        <input type="hidden" name="project" value="{{ name }}" form="site-import-form">
+        <input type="text" name="site_name" value="{{ name }}" form="site-import-form">
+      </td>
+    </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
+<p class="muted">Standing data defaults to LV · pf 0.9 · TNI WMUR — edit each site
+afterwards if needed. Multi-NMI NEM12 files must be imported individually.</p>
 {% endif %}

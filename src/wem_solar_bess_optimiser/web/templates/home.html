@@ -1,39 +1,46 @@
 {% extends "base.html" %}
-{% block title %}Home — WEM Sizer{% endblock %}
+{% block title %}Dashboard — WEM Sizer{% endblock %}
 {% block content %}
-<h1>WEM BTM Renewables Sizer</h1>
+<div class="page-head">
+  <div>
+    <h1>Dashboard</h1>
+    <p class="lede">Import interval data as Sites, group them into Batches, and run
+    renewables sizing or Western Power tariff optimisation over either.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/sites/new">New site</a>
+    <a class="btn btn-secondary" href="/sites/import">Import multiple</a>
+    <a class="btn btn-secondary" href="/batches/new">New batch</a>
+  </div>
+</div>
 
-<div class="cards">
-  <div class="card function-card">
-    <h3>Size renewables</h3>
-    <p class="muted">Sweep solar + BESS configurations against a site load profile:
-    year-1 savings, 20-year NPV/IRR, developer PPA overlay, full HTML/PDF report.</p>
-    <div class="toolbar">
-      <a class="btn" href="/new/sizing">Single site</a>
-      <a class="btn btn-secondary" href="/new/sizing-batch">Batch (multiple sites)</a>
-    </div>
-  </div>
-  <div class="card function-card">
-    <h3>Optimise WP network tariff</h3>
-    <p class="muted">Find the cheapest eligible Western Power network tariff for an
-    interval-metered load — every candidate priced side by side.</p>
-    <div class="toolbar">
-      <a class="btn" href="/new/tariff">Single or batch</a>
-    </div>
-  </div>
+<div class="stats">
+  <div class="stat"><div class="label">Sites</div>
+    <div class="value"><a href="/sites">{{ counts.sites }}</a></div></div>
+  <div class="stat"><div class="label">Batches</div>
+    <div class="value"><a href="/batches">{{ counts.batches }}</a></div></div>
+  <div class="stat"><div class="label">Runs</div>
+    <div class="value"><a href="/jobs">{{ counts.runs }}</a></div></div>
+  <div class="stat accent"><div class="label">Active now</div>
+    <div class="value">{{ counts.active }}</div></div>
 </div>
 
 <h2>Recent runs</h2>
 {% if recent %}
+<div class="table-wrap">
 <table>
-  <thead><tr><th>#</th><th>Name</th><th>Function</th><th>Kind</th><th>Status</th><th>Owner</th><th>Created</th></tr></thead>
+  <thead><tr><th>#</th><th>Name</th><th>Source</th><th>Function</th><th>Status</th><th>Owner</th><th>Created</th></tr></thead>
   <tbody>
   {% for j in recent %}
     <tr>
       <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
       <td><a href="/jobs/{{ j.id }}">{{ j.name }}</a></td>
+      <td>
+        {% if j.site_id and j.site_name %}<a href="/sites/{{ j.site_id }}">{{ j.site_name }}</a>
+        {% elif j.batch_id and j.batch_name %}<a href="/batches/{{ j.batch_id }}">{{ j.batch_name }}</a> <span class="muted">(batch)</span>
+        {% else %}<span class="muted">—</span>{% endif %}
+      </td>
       <td>{{ 'Sizing' if j.function == 'sizing' else 'Tariff' }}</td>
-      <td>{{ j.kind }}</td>
       <td><span class="badge {{ j.status }}">{{ j.status }}</span></td>
       <td class="muted">{{ j.username }}</td>
       <td class="muted">{{ j.created_at }}</td>
@@ -41,8 +48,13 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 <p><a href="/jobs">All runs →</a></p>
 {% else %}
-<p class="muted">No runs yet — start one above.</p>
+<div class="empty">
+  <span class="glyph">⚡</span>
+  No runs yet. Import a site, then launch a sizing sweep or tariff check from its page.
+  <div><a class="btn" href="/sites/new">Import your first site</a></div>
+</div>
 {% endif %}
 {% endblock %}

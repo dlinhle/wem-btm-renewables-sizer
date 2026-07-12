@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Batches — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Batches</h1>
+    <p class="lede">A batch is a named group of sites you run together — each site is
+    sized and priced under its <em>own</em> standing data, in parallel.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/batches/new">New batch</a>
+  </div>
+</div>
+
+{% if batches %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Name</th><th class="num">Sites</th><th class="num">Runs</th>
+  <th>Created</th>{% if user.role == 'admin' %}<th>Owner</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for b in batches %}
+    <tr>
+      <td><a href="/batches/{{ b.id }}">{{ b.name }}</a></td>
+      <td class="num">{{ b.site_count }}</td>
+      <td class="num">{{ b.run_count }}</td>
+      <td class="muted">{{ b.created_at }}</td>
+      {% if user.role == 'admin' %}<td class="muted">{{ b.username }}</td>{% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty">
+  <span class="glyph">🗂</span>
+  No batches yet. Create one from your saved sites, or import several files at once.
+  <div>
+    <a class="btn" href="/batches/new">New batch</a>
+    <a class="btn btn-secondary" href="/sites/import">Import multiple sites</a>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

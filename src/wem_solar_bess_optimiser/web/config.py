@@ -12,6 +12,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+def _default_worker_budget() -> int:
+    return int(os.environ.get("WORKER_BUDGET", str(os.cpu_count() or 4)))
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = field(
@@ -27,6 +31,24 @@ class Settings:
         default_factory=lambda: os.environ.get("COOKIE_SECURE", "0") == "1"
     )
     session_ttl_days: int = 14
+    # --- bounded parallelism -------------------------------------------
+    # worker_budget: global ceiling on live sweep worker processes across
+    # every running job (enforced by jobs.WorkerBudget reservations).
+    # max_concurrent_jobs: job-worker threads (jobs running at once).
+    # batch_site_workers: sites processed concurrently inside one batch job.
+    worker_budget: int = field(default_factory=_default_worker_budget)
+    max_concurrent_jobs: int = field(
+        default_factory=lambda: int(os.environ.get("MAX_CONCURRENT_JOBS", "2"))
+    )
+    batch_site_workers: int = field(
+        default_factory=lambda: int(os.environ.get("BATCH_SITE_WORKERS", "0"))
+    )
+
+    def effective_batch_site_workers(self) -> int:
+        """BATCH_SITE_WORKERS, or budget // sweep_workers when unset (0)."""
+        if self.batch_site_workers > 0:
+            return self.batch_site_workers
+        return max(1, self.worker_budget // max(1, self.sweep_workers))
 
     @property
     def db_path(self) -> Path:
@@ -35,6 +57,14 @@ class Settings:
     @property
     def uploads_dir(self) -> Path:
         return self.data_dir / "uploads"
+
+    @property
+    def sites_dir(self) -> Path:
+        return self.data_dir / "sites"
+
+    @property
+    def batch_inputs_dir(self) -> Path:
+        return self.data_dir / "batch_inputs"
 
     @property
     def runs_dir(self) -> Path:
@@ -60,6 +90,8 @@ class Settings:
         for d in (
             self.data_dir,
             self.uploads_dir,
+            self.sites_dir,
+            self.batch_inputs_dir,
             self.runs_dir,
             self.batches_dir,
             self.tariff_dir,

@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Run sizing · {{ batch.name }} — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Run sizing — {{ batch.name }}</h1>
+    <p class="lede">One sweep per site, run in parallel. Sweep parameters below apply to
+    every site; standing data comes from each site's own record.</p>
+    <div class="chips">
+      {% for s in members %}<span class="chip">{{ s.name }} <b>{{ s.voltage }}</b></span>{% endfor %}
+    </div>
+  </div>
+</div>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<form id="run-form" method="post" action="/batches/{{ batch.id }}/run/sizing">
+<div class="card">
+  <div class="field">
+    <label>Run name <span class="muted">(optional)</span></label>
+    <input type="text" name="name" placeholder="e.g. {{ batch.name }} FY27 sweep">
+  </div>
+</div>
+
+{% with single = false, auto_range_on = true %}{% include "partials/sizing_params.html" %}{% endwith %}
+
+<button type="submit" {% if not members %}disabled{% endif %}>Queue batch sizing run</button>
+{% if not members %}<p class="muted">Add sites to the batch first.</p>{% endif %}
+</form>
+{% endblock %}

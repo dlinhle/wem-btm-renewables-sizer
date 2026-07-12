@@ -1,31 +1,9 @@
-{% extends "base.html" %}
-{% block title %}New sizing batch — WEM Sizer{% endblock %}
-{% block content %}
-<h1>Size renewables — batch</h1>
-{% if error %}<div class="error">{{ error }}</div>{% endif %}
-
+{# Shared sizing sweep parameters. Context:
+     single         — true for one-site runs (shows tariff pin + azimuth)
+     auto_range_on  — default state of the auto-range checkbox
+     active_version / active_yaml — cost-stack prefill #}
 <div class="card">
-  <h3>1. Project load profiles</h3>
-  <p class="muted">Upload a <strong>ZIP</strong> with one folder per project (each containing a
-  CSV or NEM12 load file), or select <strong>multiple load files</strong> (each becomes its own project).</p>
-  <form id="upload-form" hx-post="/upload/batch" hx-encoding="multipart/form-data"
-        hx-target="#upload-result" hx-indicator="#upload-busy">
-    <div class="toolbar">
-      <input type="file" name="files" accept=".csv,.dat,.nem12,.zip" multiple required>
-      <button type="submit">Upload &amp; preview projects</button>
-      <span id="upload-busy" class="htmx-indicator muted">extracting…</span>
-    </div>
-  </form>
-  <div id="upload-result"></div>
-</div>
-
-<form id="run-form" method="post" action="/jobs/sizing/batch">
-<div class="card">
-  <h3>2. Sweep parameters (applied to every project)</h3>
-  <div class="field">
-    <label>Batch name (optional)</label>
-    <input type="text" name="name" placeholder="e.g. fy27-portfolio">
-  </div>
+  <h3>Sweep parameters</h3>
   <div class="grid-3">
     <div class="field"><label>Solar kW min</label><input type="number" step="any" name="solar_min" value="0"></div>
     <div class="field"><label>Solar kW max</label><input type="number" step="any" name="solar_max" value="500"></div>
@@ -44,17 +22,14 @@
         <option value="rule">Rule (heuristic, faster)</option>
       </select>
     </div>
-    <div class="field">
-      <label>Voltage</label>
-      <select name="voltage"><option>LV</option><option>HV</option></select>
-    </div>
-    <div class="field"><label>Power factor</label>
-      <input type="number" step="0.01" min="0.1" max="1" name="power_factor" value="0.9"></div>
+    <div class="field"><label>Project life (years)</label>
+      <input type="number" name="project_life_years" value="20"></div>
   </div>
   <div class="checkline">
     <input type="hidden" name="auto_range" value="false">
-    <input type="checkbox" id="auto_range" name="auto_range" value="true" checked>
-    <label for="auto_range">Auto-range per project (recommended for batches)</label>
+    <input type="checkbox" id="auto_range" name="auto_range" value="true"
+           {% if auto_range_on %}checked{% endif %}>
+    <label for="auto_range">Auto-range (derive sweep bounds from the load{% if not single %}, per site — recommended for batches{% endif %})</label>
   </div>
   <div class="checkline">
     <input type="hidden" name="coarse_refine" value="false">
@@ -67,8 +42,12 @@
   <details>
     <summary>Advanced overrides</summary>
     <div class="grid-3" style="margin-top:14px">
-      <div class="field"><label>Project life (years)</label>
-        <input type="number" name="project_life_years" value="20"></div>
+      {% if single %}
+      <div class="field"><label>Network tariff (blank = auto-select)</label>
+        <input type="text" name="tariff" placeholder="e.g. RT36"></div>
+      <div class="field"><label>Solar azimuth (°)</label>
+        <input type="number" name="solar_azimuth_deg" value="0"></div>
+      {% endif %}
       <div class="field"><label>Grid import cost multiplier</label>
         <input type="number" step="any" name="grid_import_cost_multiplier" value="1.0"></div>
       <div class="field"><label>BESS capex $/kWh (blank = default)</label>
@@ -92,14 +71,10 @@
       <label for="include_rt5_rt6">Include RT5/RT6 metered-demand tariffs</label>
     </div>
     <div class="field" style="margin-top:14px">
-      <label>Cost-stack assumptions for this batch
-        {% if active_version %}(pre-filled from active v{{ active_version.id }} — edit to override for this batch only){% endif %}
+      <label>Cost-stack assumptions for this run
+        {% if active_version %}(pre-filled from active v{{ active_version.id }} — edit to override for this run only){% endif %}
       </label>
       <textarea class="yaml" name="overrides_yaml">{{ active_yaml }}</textarea>
     </div>
   </details>
 </div>
-
-<button type="submit">Queue batch</button>
-</form>
-{% endblock %}

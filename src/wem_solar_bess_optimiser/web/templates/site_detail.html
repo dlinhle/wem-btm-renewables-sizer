@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}{{ site.name }} — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ site.name }}</h1>
+    <div class="chips">
+      {% if site.nmi %}<span class="chip">NMI <b>{{ site.nmi }}</b></span>{% endif %}
+      <span class="chip">{{ site.source_type }} <b>{{ site.load_filename }}</b></span>
+      {% if site.annual_mwh is not none %}<span class="chip">Annual <b>{{ site.annual_mwh|num(1) }} MWh</b></span>{% endif %}
+      <span class="chip">{{ site.period_start }} → {{ site.period_end }}</span>
+    </div>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/sites/{{ site.id }}/run/sizing">Run sizing</a>
+    <a class="btn btn-secondary" href="/sites/{{ site.id }}/run/tariff">Run tariff</a>
+  </div>
+</div>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<div class="card">
+  <h3>Site details</h3>
+  <form method="post" action="/sites/{{ site.id }}">
+    <div class="field">
+      <label>Name</label>
+      <input type="text" name="name" value="{{ site.name }}" required>
+    </div>
+    {% set std = {'voltage': site.voltage, 'power_factor': site.power_factor,
+                  'tni': site.tni, 'distance_km': site.distance_to_substation_km,
+                  'cmd_kva': site.cmd_kva} %}
+    {% include "partials/standing_fields.html" %}
+    <div class="toolbar">
+      <button type="submit">Save changes</button>
+      <span class="muted">Saved standing data prefills every new run for this site.</span>
+    </div>
+  </form>
+</div>
+
+<h2>Runs for this site</h2>
+{% if jobs %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>#</th><th>Name</th><th>Function</th><th>Status</th><th>Created</th><th>Finished</th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr>
+      <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
+      <td><a href="/jobs/{{ j.id }}">{{ j.name }}</a></td>
+      <td>{{ 'Sizing' if j.function == 'sizing' else 'Tariff' }}</td>
+      <td><span class="badge {{ j.status }}">{{ j.status }}</span></td>
+      <td class="muted">{{ j.created_at }}</td>
+      <td class="muted">{{ j.finished_at or '' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty">
+  <span class="glyph">▶</span>
+  No runs yet for this site.
+  <div>
+    <a class="btn" href="/sites/{{ site.id }}/run/sizing">Run sizing</a>
+    <a class="btn btn-secondary" href="/sites/{{ site.id }}/run/tariff">Run tariff</a>
+  </div>
+</div>
+{% endif %}
+
+<details>
+  <summary>Danger zone</summary>
+  <form method="post" action="/sites/{{ site.id }}/delete" style="margin-top:10px"
+        onsubmit="return confirm('Delete site “{{ site.name }}” and its stored load file? Past run outputs are kept.')">
+    <button type="submit" class="btn-danger">Delete site</button>
+    <span class="muted">Blocked while the site is in a batch or has an active run.</span>
+  </form>
+</details>
+{% endblock %}

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Run tariff · {{ batch.name }} — WEM Sizer{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Optimise WP tariffs — {{ batch.name }}</h1>
+    <p class="lede">Finds the cheapest eligible Western Power tariff for every site in
+    the batch, using each site's own standing data. Runs in seconds per site.</p>
+    <div class="chips">
+      {% for s in members %}<span class="chip">{{ s.name }} <b>{{ s.tni }}</b></span>{% endfor %}
+    </div>
+  </div>
+</div>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+<form id="run-form" method="post" action="/batches/{{ batch.id }}/run/tariff">
+<div class="card">
+  <div class="field">
+    <label>Run name <span class="muted">(optional)</span></label>
+    <input type="text" name="name" placeholder="e.g. {{ batch.name }} tariff check">
+  </div>
+  <div class="grid-3">
+    <div class="field"><label>FY end override <span class="muted">(blank = auto from data)</span></label>
+      <input type="text" name="fy_end" placeholder="e.g. 2027"></div>
+  </div>
+  <div class="checkline">
+    <input type="hidden" name="include_rt5_rt6" value="false">
+    <input type="checkbox" id="include_rt5_rt6" name="include_rt5_rt6" value="true" checked>
+    <label for="include_rt5_rt6">Include RT5/RT6 metered-demand tariffs</label>
+  </div>
+  <div class="checkline">
+    <input type="hidden" name="exclude_demand_tariffs" value="false">
+    <input type="checkbox" id="exclude_demand_tariffs" name="exclude_demand_tariffs" value="true">
+    <label for="exclude_demand_tariffs">Energy-only (exclude all demand tariffs)</label>
+  </div>
+</div>
+<button type="submit" {% if not members %}disabled{% endif %}>Run tariff optimisation</button>
+{% if not members %}<p class="muted">Add sites to the batch first.</p>{% endif %}
+</form>
+{% endblock %}

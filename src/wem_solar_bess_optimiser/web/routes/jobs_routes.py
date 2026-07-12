@@ -26,7 +26,10 @@ def _get_job(settings: Settings, job_id: int, user: sqlite3.Row) -> sqlite3.Row:
     with connect(settings.db_path) as conn:
         job = query_one(
             conn,
-            "SELECT j.*, u.username FROM jobs j JOIN users u ON u.id = j.user_id "
+            "SELECT j.*, u.username, s.name AS site_name, b.name AS batch_name "
+            "FROM jobs j JOIN users u ON u.id = j.user_id "
+            "LEFT JOIN sites s ON s.id = j.site_id "
+            "LEFT JOIN batches b ON b.id = j.batch_id "
             "WHERE j.id = ?",
             (job_id,),
         )
@@ -62,7 +65,10 @@ def list_jobs(
     with connect(settings.db_path) as conn:
         jobs = query_all(
             conn,
-            f"SELECT j.*, u.username FROM jobs j JOIN users u ON u.id = j.user_id "
+            f"SELECT j.*, u.username, s.name AS site_name, b.name AS batch_name "
+            f"FROM jobs j JOIN users u ON u.id = j.user_id "
+            f"LEFT JOIN sites s ON s.id = j.site_id "
+            f"LEFT JOIN batches b ON b.id = j.batch_id "
             f"{where} ORDER BY j.id DESC LIMIT 200",
             tuple(params),
         )
@@ -103,6 +109,7 @@ def job_progress(
     job = _get_job(settings, job_id, user)
     response = render(
         request, "partials/job_progress.html", user=user, job=job,
+        result=_result(job),
         is_active=job["status"] in ACTIVE_STATUSES,
     )
     if job["status"] not in ACTIVE_STATUSES and request.headers.get("hx-request"):
@@ -143,11 +150,13 @@ def rerun_job(
     with connect(settings.db_path) as conn:
         cur = conn.execute(
             "INSERT INTO jobs (function, kind, user_id, name, params_json, input_dir, "
-            "nmi, assumptions_version_id, overrides_yaml) VALUES (?,?,?,?,?,?,?,?,?)",
+            "nmi, assumptions_version_id, overrides_yaml, site_id, batch_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (
                 job["function"], job["kind"], user["id"], f"{job['name']} (re-run)",
                 job["params_json"], job["input_dir"], job["nmi"],
                 job["assumptions_version_id"], job["overrides_yaml"],
+                job["site_id"], job["batch_id"],
             ),
         )
         new_id = cur.lastrowid
