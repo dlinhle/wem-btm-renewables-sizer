@@ -390,6 +390,7 @@ def run_sizing_sweep(
     yaml_path: str | Path = DEFAULT_COST_STACK_YAML,
     voltage: Literal["LV", "HV"] = "LV",
     power_factor: float = 0.9,
+    site_standing: Optional[SiteStandingData] = None,
     sizing_dispatch: Literal["rule", "lp"] = "lp",
     project_start: Optional[pd.Timestamp] = None,
     output_dir: Optional[Path] = None,
@@ -442,8 +443,14 @@ def run_sizing_sweep(
     project-level tariff so the savings denominator stays apples-to-apples.
     Set False to revert to the locked-tariff model (one tariff for every
     cell, baseline and with-system alike).
+
+    ``site_standing`` supplies the full standing-data record (TNI, distance
+    to substation, contract max demand, voltage, power factor) — e.g. from a
+    saved web Site. When given it is used verbatim and the ``voltage`` /
+    ``power_factor`` scalars are ignored; when ``None`` the scalars build a
+    default record (previous behaviour).
     """
-    site = SiteStandingData(
+    site = site_standing if site_standing is not None else SiteStandingData(
         tni="WMUR", voltage=voltage, assumed_power_factor=power_factor,
     )
     cost_inputs = load_cost_stack(yaml_path)

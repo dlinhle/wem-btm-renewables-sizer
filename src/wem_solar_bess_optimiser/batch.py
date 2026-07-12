@@ -12,10 +12,13 @@ import datetime as _dt
 import json
 import re
 import sys
+import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 import pandas as pd
 
@@ -24,7 +27,10 @@ from .api import (
     run_sizing_sweep,
     load_profile,
 )
+from .branding import BAD, BRAND, BRAND_BG, BRAND_LIGHT, LINE, MUTED
+from .domain.types import SiteStandingData
 from .io.exporters import _SORT_SCRIPT, _HTML_STYLE  # reuse styles
+from .utils.concurrency import RunCancelled, WorkerBudget
 
 
 _LOAD_EXTENSIONS = (".dat", ".nem12", ".csv")
@@ -148,9 +154,26 @@ class BatchResult:
     projects: list[ProjectResult]
 
 
+@dataclass
+class BatchProject:
+    """One project in a batch run: a load file plus optional site identity.
+
+    ``nmi`` disambiguates multi-NMI NEM12 files; ``standing`` carries the
+    site's own standing data (voltage, power factor, TNI, distance, CMD)
+    so each project is sized and priced under its own site record rather
+    than one batch-wide set.
+    """
+
+    name: str
+    load_path: Path
+    nmi: Optional[str] = None
+    standing: Optional[SiteStandingData] = None
+
+
 def run_batch(
     *,
-    batch_inputs: Path,
+    batch_inputs: Optional[Path] = None,
+    projects: Optional[list[BatchProject]] = None,
     batch_outputs: Path,
     batch_name: Optional[str] = None,
     solar_kw_range: tuple[float, float, float] = (0.0, 500.0, 50.0),
@@ -173,9 +196,31 @@ def run_batch(
     capex_bess_per_kwh: Optional[float] = None,
     stc_install_year: Optional[int] = None,
     stc_install_month: Optional[int] = None,
+    site_workers: int = 1,
+    worker_budget: Optional[WorkerBudget] = None,
+    on_project_done: Optional[Callable[[ProjectResult], None]] = None,
     progress=lambda *a, **kw: None,
 ) -> BatchResult:
-    """Run the sizing pipeline over every project subfolder in ``batch_inputs``.
+    """Run the sizing pipeline over a set of projects.
+
+    Projects come from ``projects=`` (explicit :class:`BatchProject` specs —
+    each with its own NMI and standing data) or, when that is ``None``, by
+    scanning ``batch_inputs`` for one subfolder per project (the CLI layout;
+    specs get ``nmi=None, standing=None`` and the batch-wide ``voltage`` /
+    ``power_factor`` scalars apply).
+
+    ``site_workers`` > 1 fans projects across a thread pool; the threads only
+    orchestrate — each project's sweep does its CPU work in its own worker
+    processes (``workers``), and ``worker_budget`` (shared, atomic) caps the
+    total live sweep processes across everything running in the process.
+    Defaults (``site_workers=1``, ``worker_budget=None``) preserve the serial
+    behaviour.
+
+    ``on_project_done`` fires after each project finishes (success or
+    failure) — the web layer streams per-site status into the job row.
+
+    A ``RunCancelled`` raised from ``progress`` propagates out (it is *not*
+    recorded as a project failure); queued projects are cancelled.
 
     ``progress`` is a callback receiving ``(stage, message)`` strings — wire it
     to a TUI log or `print` for interactive feedback.
@@ -199,162 +244,92 @@ def run_batch(
     batch_dir = batch_outputs / f"{_timestamp()}_{name}"
     batch_dir.mkdir(parents=True, exist_ok=False)
 
-    projects = _discover_projects(batch_inputs)
-    progress("discover", f"Found {len(projects)} project(s) in {batch_inputs}")
+    if projects is None:
+        if batch_inputs is None:
+            raise ValueError("run_batch requires either projects= or batch_inputs=")
+        projects = [
+            BatchProject(name=n, load_path=p)
+            for n, p in _discover_projects(batch_inputs)
+        ]
+        progress("discover", f"Found {len(projects)} project(s) in {batch_inputs}")
+    else:
+        progress("discover", f"Running {len(projects)} project(s)")
 
-    results: list[ProjectResult] = []
-    for i, (proj_name, load_path) in enumerate(projects, start=1):
-        progress(
-            "project",
-            f"[{i}/{len(projects)}] {proj_name} — load: {load_path.name}",
+    # Shared sweep parameters — per-project bits (load, nmi, standing,
+    # output dir) are supplied by _run_project.
+    sweep_kwargs: dict[str, Any] = dict(
+        solar_kw_range=solar_kw_range,
+        bess_kwh_range=bess_kwh_range,
+        project_life_years=project_life_years,
+        yaml_path=yaml_path,
+        voltage=voltage,
+        power_factor=power_factor,
+        sizing_dispatch=dispatch,
+        exclude_demand_tariffs=exclude_demand_tariffs,
+        include_rt5_rt6=include_rt5_rt6,
+        workers=workers,
+        auto_range=auto_range,
+        coarse_refine=coarse_refine,
+        coarse_step_multiplier=coarse_step_multiplier,
+        refine_top_n=refine_top_n,
+        refine_window_steps=refine_window_steps,
+        per_cell_tariff=per_cell_tariff,
+        grid_import_cost_multiplier=grid_import_cost_multiplier,
+        capex_bess_per_kwh=capex_bess_per_kwh,
+        stc_install_year=stc_install_year,
+        stc_install_month=stc_install_month,
+    )
+
+    total = len(projects)
+    done_lock = threading.Lock()
+    done_count = 0
+
+    def _mark_done(res: ProjectResult) -> None:
+        # site_done carries the [done/total] counter the web layer turns
+        # into the batch progress %; emitted under a lock so the counter
+        # is strictly monotonic even with parallel sites.
+        nonlocal done_count
+        with done_lock:
+            done_count += 1
+            d = done_count
+        status = "ok" if res.success else f"FAILED: {res.error}"
+        progress("site_done", f"[{d}/{total}] {res.name} — {status}")
+        if on_project_done is not None:
+            on_project_done(res)
+
+    def _run_one(spec: BatchProject) -> ProjectResult:
+        def _pprog(stage: str, msg: str, _name: str = spec.name) -> None:
+            # Prefix per-project messages so interleaved parallel logs
+            # stay attributable.
+            progress(stage, f"[{_name}] {msg}")
+
+        res = _run_project(
+            spec,
+            batch_dir=batch_dir,
+            sweep_kwargs=sweep_kwargs,
+            worker_budget=worker_budget,
+            progress=_pprog,
         )
-        proj_out = batch_dir / f"{_timestamp()}_{_sanitise_project_name(proj_name)}"
-        try:
-            load = load_profile(load_path)
-            sw = run_sizing_sweep(
-                load,
-                solar_kw_range=solar_kw_range,
-                bess_kwh_range=bess_kwh_range,
-                project_life_years=project_life_years,
-                yaml_path=yaml_path,
-                voltage=voltage,  # type: ignore[arg-type]
-                power_factor=power_factor,
-                sizing_dispatch=dispatch,  # type: ignore[arg-type]
-                output_dir=proj_out,
-                exclude_demand_tariffs=exclude_demand_tariffs,
-                include_rt5_rt6=include_rt5_rt6,
-                load_path=load_path,
-                workers=workers,
-                auto_range=auto_range,
-                coarse_refine=coarse_refine,
-                coarse_step_multiplier=coarse_step_multiplier,
-                refine_top_n=refine_top_n,
-                refine_window_steps=refine_window_steps,
-                per_cell_tariff=per_cell_tariff,
-                grid_import_cost_multiplier=grid_import_cost_multiplier,
-                capex_bess_per_kwh=capex_bess_per_kwh,
-                stc_install_year=stc_install_year,
-                stc_install_month=stc_install_month,
-                progress=progress,
-            )
-            sorted_configs = sorted(sw.configs, key=lambda c: -c.npv_aud)
-            top3 = [_config_summary(c) for c in sorted_configs[:3]]
-            # Stage-2 (developer overlay) roll-up — count feasible PPA
-            # bands among positive-NPV configs, and remember the best
-            # (lowest-floor) bracket so the batch summary can surface
-            # viable PPA opportunities at a glance. ConfigSummary carries
-            # the dev_* fields flat (see api.ConfigSummary).
-            positive_npv = [c for c in sw.configs if c.npv_aud > 0]
-            feasible = [c for c in positive_npv if c.dev_feasible]
-            # Pick the dev-viable config with the highest year-1 renewable
-            # share — that's how reviewers actually rank developer-funded
-            # opportunities (more renewable = more of the customer's load
-            # served from the system). Tie-break by lowest PPA min so the
-            # developer keeps the most pricing headroom.
-            best_dev = max(
-                feasible,
-                key=lambda c: (
-                    c.renewable_pct_year1 if c.renewable_pct_year1 is not None else -1.0,
-                    -(c.dev_ppa_min_per_kwh or 0.0),
-                ),
-                default=None,
-            )
-            dev_best_min = best_dev.dev_ppa_min_per_kwh if best_dev is not None else None
-            dev_best_max = best_dev.dev_ppa_max_per_kwh if best_dev is not None else None
-            dev_best_eq_irr_min = (
-                best_dev.dev_equity_irr_at_ppa_min_pct if best_dev is not None else None
-            )
-            dev_best_eq_irr_max = (
-                best_dev.dev_equity_irr_at_ppa_max_pct if best_dev is not None else None
-            )
-            dev_best_cust_save_min = (
-                best_dev.dev_customer_savings_at_ppa_min_aud
-                if best_dev is not None else None
-            )
-            dev_best_cust_save_max = (
-                best_dev.dev_customer_savings_at_ppa_max_aud
-                if best_dev is not None else None
-            )
-            dev_best_greenpower = (
-                best_dev.dev_greenpower_premium_year1_aud
-                if best_dev is not None else None
-            )
-            dev_best_solar = best_dev.solar_dc_kw if best_dev is not None else None
-            dev_best_bess = best_dev.bess_kwh if best_dev is not None else None
-            dev_best_ren_pct = (
-                best_dev.renewable_pct_year1 if best_dev is not None else None
-            )
-            dev_best_dev_fee = best_dev.dev_fee_aud if best_dev is not None else None
-            dev_best_amc = best_dev.amc_year1_aud if best_dev is not None else None
-            # Baseline (s0_b0) row + per-project constants for the cards.
-            baseline_cfg = next(
-                (c for c in sw.configs if c.solar_dc_kw < 1 and c.bess_kwh < 1),
-                None,
-            )
-            baseline_row_dict = _config_summary(baseline_cfg) if baseline_cfg else {}
-            baseline_cost = (
-                float(baseline_cfg.baseline_cost_year1_aud)
-                if baseline_cfg is not None and baseline_cfg.baseline_cost_year1_aud is not None
-                else None
-            )
-            baseline_per_kwh = (
-                float(baseline_cfg.avg_baseline_aud_per_kwh)
-                if baseline_cfg is not None and baseline_cfg.avg_baseline_aud_per_kwh is not None
-                else None
-            )
-            results.append(ProjectResult(
-                name=proj_name,
-                load_file=load_path,
-                output_dir=proj_out,
-                success=True,
-                n_configs=sw.n_configs,
-                best_npv_aud=sw.best.npv_aud,
-                best_irr_pct=sw.best.irr_pct,
-                best_solar_kw=sw.best.solar_dc_kw,
-                best_bess_kwh=sw.best.bess_kwh,
-                top3=top3,
-                annual_mwh=float(load.sum() / 1000.0),
-                nmi=str(load.attrs.get("nmi") or "") or None,
-                tariff=sw.best.tariff,
-                dev_feasible_configs=len(feasible),
-                dev_total_positive_npv_configs=len(positive_npv),
-                dev_best_ppa_min_per_kwh=dev_best_min,
-                dev_best_ppa_max_per_kwh=dev_best_max,
-                dev_best_equity_irr_at_ppa_min_pct=dev_best_eq_irr_min,
-                dev_best_equity_irr_at_ppa_max_pct=dev_best_eq_irr_max,
-                dev_best_customer_savings_at_ppa_min_aud=dev_best_cust_save_min,
-                dev_best_customer_savings_at_ppa_max_aud=dev_best_cust_save_max,
-                dev_best_greenpower_premium_year1_aud=dev_best_greenpower,
-                dev_best_solar_kw=dev_best_solar,
-                dev_best_bess_kwh=dev_best_bess,
-                dev_best_renewable_pct=dev_best_ren_pct,
-                dev_best_dev_fee_aud=dev_best_dev_fee,
-                dev_best_amc_year1_aud=dev_best_amc,
-                baseline_cost_year1_aud=baseline_cost,
-                avg_baseline_aud_per_kwh=baseline_per_kwh,
-                baseline_row=baseline_row_dict,
-            ))
-            dev_msg = (
-                f", {len(feasible)}/{len(positive_npv)} configs developer-feasible"
-                + (f" (best PPA min ${dev_best_min:.4f}/kWh)" if dev_best_min is not None else "")
-                if positive_npv else ""
-            )
-            progress(
-                "done",
-                f"  -> top NPV ${sw.best.npv_aud:,.0f}, top tariff {sw.best.tariff}"
-                + dev_msg,
-            )
-        except Exception as exc:  # noqa: BLE001
-            err = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
-            (proj_out.parent / f"{proj_out.name}.error.txt").write_text(err, encoding="utf-8")
-            results.append(ProjectResult(
-                name=proj_name,
-                load_file=load_path,
-                output_dir=proj_out,
-                success=False,
-                error=str(exc),
-            ))
-            progress("error", f"  FAILED: {exc}")
+        _mark_done(res)
+        return res
+
+    ordered: list[Optional[ProjectResult]] = [None] * total
+    if site_workers <= 1 or total <= 1:
+        for i, spec in enumerate(projects):
+            ordered[i] = _run_one(spec)  # RunCancelled propagates
+    else:
+        with ThreadPoolExecutor(
+            max_workers=min(site_workers, total), thread_name_prefix="batch-site"
+        ) as pool:
+            futures = {pool.submit(_run_one, spec): i for i, spec in enumerate(projects)}
+            try:
+                for fut in as_completed(futures):
+                    ordered[futures[fut]] = fut.result()
+            except RunCancelled:
+                for f in futures:
+                    f.cancel()  # queued projects never start
+                raise  # running ones stop at their next progress checkpoint
+    results = [r for r in ordered if r is not None]
 
     finished_at = _dt.datetime.now().isoformat(timespec="seconds")
     batch = BatchResult(
@@ -371,6 +346,162 @@ def run_batch(
     _write_batch_pdf(batch)
 
     return batch
+
+
+def _run_project(
+    spec: BatchProject,
+    *,
+    batch_dir: Path,
+    sweep_kwargs: dict[str, Any],
+    worker_budget: Optional[WorkerBudget],
+    progress,
+) -> ProjectResult:
+    """Run one project's sweep and roll up its summary.
+
+    Errors are isolated per project — except ``RunCancelled``, which must
+    propagate so a cancelled batch stops instead of recording each
+    remaining project as \"failed\" and then \"succeeding\".
+    """
+    progress("project", f"load: {spec.load_path.name}")
+    proj_out = batch_dir / f"{_timestamp()}_{_sanitise_project_name(spec.name)}"
+    try:
+        load = load_profile(spec.load_path, nmi=spec.nmi)
+        reservation = (
+            worker_budget.reserve(int(sweep_kwargs.get("workers") or 1))
+            if worker_budget is not None
+            else nullcontext()
+        )
+        with reservation:
+            sw = run_sizing_sweep(
+                load,
+                output_dir=proj_out,
+                load_path=spec.load_path,
+                site_standing=spec.standing,
+                progress=progress,
+                **sweep_kwargs,
+            )
+        sorted_configs = sorted(sw.configs, key=lambda c: -c.npv_aud)
+        top3 = [_config_summary(c) for c in sorted_configs[:3]]
+        # Stage-2 (developer overlay) roll-up — count feasible PPA
+        # bands among positive-NPV configs, and remember the best
+        # (lowest-floor) bracket so the batch summary can surface
+        # viable PPA opportunities at a glance. ConfigSummary carries
+        # the dev_* fields flat (see api.ConfigSummary).
+        positive_npv = [c for c in sw.configs if c.npv_aud > 0]
+        feasible = [c for c in positive_npv if c.dev_feasible]
+        # Pick the dev-viable config with the highest year-1 renewable
+        # share — that's how reviewers actually rank developer-funded
+        # opportunities (more renewable = more of the customer's load
+        # served from the system). Tie-break by lowest PPA min so the
+        # developer keeps the most pricing headroom.
+        best_dev = max(
+            feasible,
+            key=lambda c: (
+                c.renewable_pct_year1 if c.renewable_pct_year1 is not None else -1.0,
+                -(c.dev_ppa_min_per_kwh or 0.0),
+            ),
+            default=None,
+        )
+        dev_best_min = best_dev.dev_ppa_min_per_kwh if best_dev is not None else None
+        dev_best_max = best_dev.dev_ppa_max_per_kwh if best_dev is not None else None
+        dev_best_eq_irr_min = (
+            best_dev.dev_equity_irr_at_ppa_min_pct if best_dev is not None else None
+        )
+        dev_best_eq_irr_max = (
+            best_dev.dev_equity_irr_at_ppa_max_pct if best_dev is not None else None
+        )
+        dev_best_cust_save_min = (
+            best_dev.dev_customer_savings_at_ppa_min_aud
+            if best_dev is not None else None
+        )
+        dev_best_cust_save_max = (
+            best_dev.dev_customer_savings_at_ppa_max_aud
+            if best_dev is not None else None
+        )
+        dev_best_greenpower = (
+            best_dev.dev_greenpower_premium_year1_aud
+            if best_dev is not None else None
+        )
+        dev_best_solar = best_dev.solar_dc_kw if best_dev is not None else None
+        dev_best_bess = best_dev.bess_kwh if best_dev is not None else None
+        dev_best_ren_pct = (
+            best_dev.renewable_pct_year1 if best_dev is not None else None
+        )
+        dev_best_dev_fee = best_dev.dev_fee_aud if best_dev is not None else None
+        dev_best_amc = best_dev.amc_year1_aud if best_dev is not None else None
+        # Baseline (s0_b0) row + per-project constants for the cards.
+        baseline_cfg = next(
+            (c for c in sw.configs if c.solar_dc_kw < 1 and c.bess_kwh < 1),
+            None,
+        )
+        baseline_row_dict = _config_summary(baseline_cfg) if baseline_cfg else {}
+        baseline_cost = (
+            float(baseline_cfg.baseline_cost_year1_aud)
+            if baseline_cfg is not None and baseline_cfg.baseline_cost_year1_aud is not None
+            else None
+        )
+        baseline_per_kwh = (
+            float(baseline_cfg.avg_baseline_aud_per_kwh)
+            if baseline_cfg is not None and baseline_cfg.avg_baseline_aud_per_kwh is not None
+            else None
+        )
+        result = ProjectResult(
+            name=spec.name,
+            load_file=spec.load_path,
+            output_dir=proj_out,
+            success=True,
+            n_configs=sw.n_configs,
+            best_npv_aud=sw.best.npv_aud,
+            best_irr_pct=sw.best.irr_pct,
+            best_solar_kw=sw.best.solar_dc_kw,
+            best_bess_kwh=sw.best.bess_kwh,
+            top3=top3,
+            annual_mwh=float(load.sum() / 1000.0),
+            nmi=str(load.attrs.get("nmi") or "") or None,
+            tariff=sw.best.tariff,
+            dev_feasible_configs=len(feasible),
+            dev_total_positive_npv_configs=len(positive_npv),
+            dev_best_ppa_min_per_kwh=dev_best_min,
+            dev_best_ppa_max_per_kwh=dev_best_max,
+            dev_best_equity_irr_at_ppa_min_pct=dev_best_eq_irr_min,
+            dev_best_equity_irr_at_ppa_max_pct=dev_best_eq_irr_max,
+            dev_best_customer_savings_at_ppa_min_aud=dev_best_cust_save_min,
+            dev_best_customer_savings_at_ppa_max_aud=dev_best_cust_save_max,
+            dev_best_greenpower_premium_year1_aud=dev_best_greenpower,
+            dev_best_solar_kw=dev_best_solar,
+            dev_best_bess_kwh=dev_best_bess,
+            dev_best_renewable_pct=dev_best_ren_pct,
+            dev_best_dev_fee_aud=dev_best_dev_fee,
+            dev_best_amc_year1_aud=dev_best_amc,
+            baseline_cost_year1_aud=baseline_cost,
+            avg_baseline_aud_per_kwh=baseline_per_kwh,
+            baseline_row=baseline_row_dict,
+        )
+        dev_msg = (
+            f", {len(feasible)}/{len(positive_npv)} configs developer-feasible"
+            + (f" (best PPA min ${dev_best_min:.4f}/kWh)" if dev_best_min is not None else "")
+            if positive_npv else ""
+        )
+        progress(
+            "done",
+            f"-> top NPV ${sw.best.npv_aud:,.0f}, top tariff {sw.best.tariff}"
+            + dev_msg,
+        )
+        return result
+    except RunCancelled:
+        # Not a project failure — the whole batch is being cancelled.
+        raise
+    except Exception as exc:  # noqa: BLE001
+        err = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
+        (proj_out.parent / f"{proj_out.name}.error.txt").write_text(err, encoding="utf-8")
+        progress("error", f"FAILED: {exc}")
+        return ProjectResult(
+            name=spec.name,
+            load_file=spec.load_path,
+            output_dir=proj_out,
+            success=False,
+            error=str(exc),
+        )
 
 
 def _config_summary(cfg) -> dict[str, Any]:
@@ -666,6 +797,20 @@ details.common-assumptions code { background: #eef2ff; padding: 1px 4px;
 </style>
 """
 
+# Swap the legacy navy palette for the canonical brand tokens. Done with
+# .replace() so the stylesheet stays a plain literal (f-string brace
+# escaping over a whole CSS block is error-prone).
+_BATCH_STYLE = (
+    _BATCH_STYLE
+    .replace("#1e3a8a", BRAND)
+    .replace("#3b82f6", BRAND_LIGHT)
+    .replace("#eff6ff", BRAND_BG)
+    .replace("#eef2ff", BRAND_BG)
+    .replace("#b91c1c", BAD)
+    .replace("#64748b", MUTED)
+    .replace("#e2e8f0", LINE)
+)
+
 
 def _write_batch_html(batch: BatchResult) -> None:
     succ = [p for p in batch.projects if p.success]
@@ -936,12 +1081,12 @@ def _write_batch_pdf(batch: BatchResult) -> None:
 
     path = batch.batch_dir / "batch_summary.pdf"
     styles = getSampleStyleSheet()
-    h1 = ParagraphStyle("bh1", parent=styles["Heading1"], textColor=colors.HexColor("#1e3a8a"),
+    h1 = ParagraphStyle("bh1", parent=styles["Heading1"], textColor=colors.HexColor(BRAND),
                         fontSize=18, spaceAfter=4)
-    h2 = ParagraphStyle("bh2", parent=styles["Heading2"], textColor=colors.HexColor("#1e3a8a"),
+    h2 = ParagraphStyle("bh2", parent=styles["Heading2"], textColor=colors.HexColor(BRAND),
                         fontSize=13, spaceBefore=12, spaceAfter=4)
     body = ParagraphStyle("bbody", parent=styles["BodyText"], fontSize=9, leading=12)
-    muted = ParagraphStyle("bmuted", parent=body, textColor=colors.HexColor("#64748b"), fontSize=8)
+    muted = ParagraphStyle("bmuted", parent=body, textColor=colors.HexColor(MUTED), fontSize=8)
 
     doc = SimpleDocTemplate(
         str(path), pagesize=landscape(A4),
@@ -994,13 +1139,13 @@ def _write_batch_pdf(batch: BatchResult) -> None:
             ])
         t = Table([head] + rows, repeatRows=1)
         t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eff6ff")),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(BRAND_BG)),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor(BRAND)),
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
             ("FONTSIZE", (0, 0), (-1, -1), 8),
             ("ALIGN", (0, 0), (-1, -1), "LEFT"),
             ("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
-            ("INNERGRID", (0, 0), (-1, -1), 0.2, colors.HexColor("#e2e8f0")),
+            ("INNERGRID", (0, 0), (-1, -1), 0.2, colors.HexColor(LINE)),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
         ]))
         elements.append(KeepTogether([t, Spacer(1, 6)]))

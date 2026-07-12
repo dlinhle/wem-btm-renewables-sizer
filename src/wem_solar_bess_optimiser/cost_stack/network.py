@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -23,26 +24,37 @@ import pandas as pd
 from .. import ACTIVE_FY_PRICE_LIST
 
 _DATA_ROOT = Path(__file__).parent.parent / "data" / "price_lists"
-_CURRENT_FY: str = ACTIVE_FY_PRICE_LIST
+
+# The "active FY" is thread-local: parallel batch sites each run a 20-year
+# replay that briefly redirects to future FYs (and falls back on
+# FileNotFoundError). A module-level global here would let one site's
+# future-FY window poison another site's rate lookups mid-flight.
+_FY_STATE = threading.local()
+
+
+def _current_fy() -> str:
+    return getattr(_FY_STATE, "fy", ACTIVE_FY_PRICE_LIST)
 
 
 def fy_dir(fy: str | None = None) -> Path:
-    return _DATA_ROOT / (fy or _CURRENT_FY)
+    return _DATA_ROOT / (fy or _current_fy())
 
 
 @contextlib.contextmanager
 def use_price_list_fy(fy_end: int) -> Iterator[None]:
     """Context manager redirecting subsequent calculations to a specific FY.
 
-    fy_end=2026 -> directory ``2025-26``.
+    fy_end=2026 -> directory ``2025-26``. Scoped to the calling thread.
     """
-    global _CURRENT_FY
-    prev = _CURRENT_FY
-    _CURRENT_FY = f"{fy_end - 1}-{str(fy_end)[-2:]}"
+    prev = getattr(_FY_STATE, "fy", None)
+    _FY_STATE.fy = f"{fy_end - 1}-{str(fy_end)[-2:]}"
     try:
         yield
     finally:
-        _CURRENT_FY = prev
+        if prev is None:
+            del _FY_STATE.fy
+        else:
+            _FY_STATE.fy = prev
 
 
 def load_tables(fy: str | None = None) -> dict[str, Any]:
@@ -637,7 +649,7 @@ def _rate_override(tariff: str, attr_name: str, rates: "TariffRates", default: f
 
 def current_fy_label() -> str:
     """Return the FY-label string for the active price list (e.g. ``2026-27``)."""
-    return _CURRENT_FY
+    return _current_fy()
 
 
 def fallback_escalate_rates(rates: TariffRates, years_beyond: int, esc_pct: float = 2.5) -> TariffRates:
