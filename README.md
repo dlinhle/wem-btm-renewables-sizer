@@ -388,19 +388,38 @@ See `LICENSE` (or repo metadata) — internal project, distributed alongside
 
 ## Self-hosted web app (`wem-web`)
 
-A FastAPI + HTMX web front end over the same engine, with two functions:
+A FastAPI + HTMX web front end over the same engine, built around a
+**site-first workflow**:
 
-1. **Size renewables** - single-site or batch sizing sweeps with full
-   HTML/PDF report bundles.
-2. **Optimise WP network tariff** - standalone cheapest-eligible-tariff
-   search (single or batch), with its own HTML/PDF/CSV report bundle.
+1. **Sites** — import a load profile once (CSV or NEM12; multi-NMI files
+   prompt for the meter) as a **named Site** that also stores the site's
+   standing data: voltage, power factor, TNI, distance to substation,
+   contract max demand. Import one at a time, or bulk via **Import
+   multiple** (loose files or a ZIP with one folder per site — one Site
+   per file, names editable before import, optionally grouped straight
+   into a new Batch).
+2. **Batches** — named groups of Sites with editable membership.
+3. **Runs** — launch **sizing** or **WP tariff optimisation** from any
+   Site or any Batch. Standing data prefills from the Site (overridable
+   per run). Batch runs price **each site under its own standing data**,
+   snapshotted into a run manifest at queue time — load files are
+   referenced from the durable site store (never re-uploaded), and
+   *Re-run* replays the same manifest.
 
-Features: admin-managed user accounts (session-cookie login, argon2
-passwords), background job queue (SQLite-backed, cancellable, progress
-polling), versioned global cost-stack assumptions with an in-browser YAML
-editor + validation + diff, per-run assumption overrides, realized-assumptions
-viewer per run, and ZIP export (HTML + PDF + CSV/XLSX) for every run, batch,
-and batch project.
+Execution is parallel and bounded: `MAX_CONCURRENT_JOBS` worker threads run
+several jobs at once, a batch fans its sites across `BATCH_SITE_WORKERS`
+threads, and one global `WORKER_BUDGET` caps the total live sweep worker
+processes so the box is never oversubscribed. Running batch jobs show a live
+per-site checklist plus a completed-sites progress bar.
+
+Also: admin-managed user accounts (session-cookie login, argon2 passwords),
+SQLite-backed cancellable job queue with progress polling, versioned global
+cost-stack assumptions with an in-browser YAML editor + validation + diff,
+per-run assumption overrides, realized-assumptions viewer per run, ZIP export
+(HTML + PDF + CSV/XLSX) for every run, batch, and batch site, and **light +
+dark themes** — the palette has a single source of truth
+(`src/wem_solar_bess_optimiser/branding.py`) shared by the app's design
+tokens (`/static/tokens.css`) and the HTML/PDF/XLSX report exporters.
 
 ### Run locally
 
@@ -410,10 +429,22 @@ wem-web-admin create-admin --username admin   # prompts for password
 wem-web                                        # http://127.0.0.1:8000
 ```
 
-State lives under `DATA_DIR` (default `./web_data`): SQLite DB, uploads and
-output bundles. Environment variables: `DATA_DIR`, `SECRET_KEY`,
-`SWEEP_WORKERS` (process parallelism per sweep), `COOKIE_SECURE` (set `1`
-behind HTTPS).
+State lives under `DATA_DIR` (default `./web_data`): SQLite DB, the durable
+per-site load store (`sites/`), batch-run manifests (`batch_inputs/`), and
+output bundles. Orphaned manifests and stale upload staging are pruned at
+startup.
+
+Environment variables:
+
+| Variable              | Default        | Meaning                                                  |
+| --------------------- | -------------- | -------------------------------------------------------- |
+| `DATA_DIR`            | `./web_data`   | Single writable root for all state                       |
+| `SECRET_KEY`          | `dev-insecure` | Session-cookie signing key — set in production           |
+| `COOKIE_SECURE`       | `0`            | Set `1` behind HTTPS                                     |
+| `SWEEP_WORKERS`       | `1`            | Worker processes per sizing sweep                        |
+| `MAX_CONCURRENT_JOBS` | `2`            | Jobs executing at once                                   |
+| `BATCH_SITE_WORKERS`  | budget ÷ sweep | Sites running in parallel inside one batch job           |
+| `WORKER_BUDGET`       | CPU count      | Hard global cap on live sweep processes across all jobs  |
 
 ### Run with Docker
 
@@ -426,8 +457,10 @@ docker compose run --rm web wem-web-admin create-admin --username admin
 The compose file mounts a `wem_data` volume at `/data` for all state.
 
 Notes:
-- **Keep uvicorn at `--workers 1`** - the job worker runs in-process and
-  SQLite has a single writer. Scale sweep throughput with `SWEEP_WORKERS`.
+- **Keep uvicorn at `--workers 1`** - the job workers run in-process and
+  SQLite has a single writer. Scale throughput with the parallelism
+  variables above (`MAX_CONCURRENT_JOBS` × `BATCH_SITE_WORKERS` ×
+  `SWEEP_WORKERS`, all governed by `WORKER_BUDGET`), not uvicorn workers.
 - The Docker image installs the package **editable** so
   `solar_base_data/` (copied into the image) resolves; a plain install would
   silently fall back to synthetic solar profiles.
