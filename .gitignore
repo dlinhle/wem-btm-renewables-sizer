@@ -4,6 +4,10 @@ outputs/
 # Inputs (per project convention — load profiles, cost-stack overrides, etc.)
 inputs/
 
+# Site interval data: source profiles plus anything derived from them
+# (e.g. scripts/uplift_load_profile.py output).
+synthesized_load_profile/
+
 # Batch runs: one project subfolder per load file, mirrored output tree.
 batch_inputs/
 batch_outputs/
