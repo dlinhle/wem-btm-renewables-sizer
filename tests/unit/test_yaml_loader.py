@@ -38,18 +38,18 @@ def test_template_loads():
 
 def test_resolution_at_known_year():
     inp = load_cost_stack(TEMPLATE)
-    # ESS FY26 = 1.50
-    assert resolve_rate(inp.ess.rate_per_mwh_fy, 2026) == pytest.approx(1.50, abs=1e-9)
+    # ESS FY26 = 1.95
+    assert resolve_rate(inp.ess.rate_per_mwh_fy, 2026) == pytest.approx(1.95, abs=1e-9)
 
 
 def test_resolution_with_escalation_beyond_horizon():
     inp = load_cost_stack(TEMPLATE)
-    # ESS series ends at FY28=1.60, escalation 2.5% → FY29 = 1.60 * 1.025
-    expected = 1.60 * (1.025 ** 1)
+    # ESS series ends at FY28=2.05, escalation 2.5% → FY29 = 2.05 * 1.025
+    expected = 2.05 * (1.025 ** 1)
     got = resolve_rate(inp.ess.rate_per_mwh_fy, 2029)
     assert got == pytest.approx(expected, rel=1e-9)
     # FY51 (25 years beyond FY26 start)
-    expected_long = 1.60 * (1.025 ** (2051 - 2028))
+    expected_long = 2.05 * (1.025 ** (2051 - 2028))
     got_long = resolve_rate(inp.ess.rate_per_mwh_fy, 2051)
     assert got_long == pytest.approx(expected_long, rel=1e-9)
 

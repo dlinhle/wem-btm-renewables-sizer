@@ -166,26 +166,30 @@ ircr:
 # ---------------------------------------------------------------------------
 # AEMO ESS — FY basis, $/MWh
 # ---------------------------------------------------------------------------
+# Anchored on the FY2027 rate; FY2026 and FY2028 are derived from it at the
+# series' own 2.5% escalation. Replace either with an actual when known.
 ess:
   rate_per_mwh_fy:
     unit: "$/MWh"
     escalation_rate_pct: 2.5
     by_fy_end:
-      2026: 1.50
-      2027: 1.55
-      2028: 1.60
+      2026: 1.95
+      2027: 2.00
+      2028: 2.05
 
 # ---------------------------------------------------------------------------
 # AEMO MARKET FEES — FY basis, $/MWh
 # ---------------------------------------------------------------------------
+# Anchored on the FY2027 rate; FY2026 and FY2028 are derived from it at the
+# series' own 2.5% escalation. Replace either with an actual when known.
 market_fees:
   rate_per_mwh_fy:
     unit: "$/MWh"
     escalation_rate_pct: 2.5
     by_fy_end:
-      2026: 0.50
-      2027: 0.52
-      2028: 0.53
+      2026: 3.22
+      2027: 3.30
+      2028: 3.38
 
 # ---------------------------------------------------------------------------
 # 100% RENEWABLE PRODUCT — optional; FY basis

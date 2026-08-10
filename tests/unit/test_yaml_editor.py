@@ -47,7 +47,7 @@ def test_single_field_edit_preserves_comments(tmp_path):
     shutil.copy(TEMPLATE, src)
     y = _make_yaml()
     doc = y.load(src.read_text(encoding="utf-8"))
-    # Edit ess.rate_per_mwh_fy.by_fy_end[2026] from 1.50 → 1.99
+    # Edit ess.rate_per_mwh_fy.by_fy_end[2026] from 1.95 → 1.99
     doc["ess"]["rate_per_mwh_fy"]["by_fy_end"][2026] = 1.99
     import io
     buf = io.StringIO()
@@ -60,7 +60,7 @@ def test_single_field_edit_preserves_comments(tmp_path):
     ]
     assert len(differing) == 1, f"expected one diff, got {differing}"
     assert "1.99" in differing[0][2]
-    assert "1.5" in differing[0][1]
+    assert "1.95" in differing[0][1]
 
 
 @pytest.mark.asyncio
