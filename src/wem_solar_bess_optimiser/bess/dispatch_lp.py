@@ -56,6 +56,18 @@ def dispatch_lp(
         export_cap = max(p_kwh + solar_max_per_interval, 1e-3) * 1.5
     else:
         export_cap = 0.0
+    # Sites with existing behind-the-meter generation have net-export intervals
+    # (negative net load). That injection was physically metered as grid export
+    # and must be able to flow out, independent of the *new* system's export cap
+    # — otherwise the energy balance is infeasible whenever the pre-existing
+    # net injection exceeds what charging + the new export cap can absorb. Give
+    # the export variable enough headroom to pass it through. Export is priced
+    # at zero here (year1 passes no export price), so this cannot distort the
+    # objective: the LP only exports when the balance forces it.
+    net_load = load_kwh.to_numpy(copy=False) - solar_ac_kwh.to_numpy(copy=False)
+    site_net_inject = float(-net_load.min()) if len(net_load) else 0.0
+    if site_net_inject > 0.0:
+        export_cap = max(export_cap, site_net_inject * 1.5)
     g_max = max(load_max_per_interval + p_kwh + export_cap, 1e-3) * 1.5
 
     m = linopy.Model()
@@ -136,7 +148,32 @@ def dispatch_lp(
 
     m.add_objective(obj)
 
-    m.solve(solver_name="highs")
+    status, condition = m.solve(solver_name="highs")
+    if condition != "optimal":
+        # Dual simplex occasionally fails postsolve on these ill-conditioned
+        # LPs (tiny tie-breaker/IRCR costs + saw-tooth bounds trip the
+        # "excessively small costs/row bounds" warnings). The interior-point
+        # method with crossover is far more robust here; retry once before
+        # giving up so a single bad cell can't kill the whole project sweep.
+        status, condition = m.solve(
+            solver_name="highs", solver="ipm", run_crossover="on"
+        )
+    if condition != "optimal":
+        diag = (
+            f"n={n} load[min={np.nanmin(load_arr) if n else float('nan'):.3g},"
+            f"max={np.nanmax(load_arr) if n else float('nan'):.3g},"
+            f"nan={int(np.isnan(load_arr).sum())}] "
+            f"solar[min={np.nanmin(solar_arr) if n else float('nan'):.3g},"
+            f"max={np.nanmax(solar_arr) if n else float('nan'):.3g},"
+            f"nan={int(np.isnan(solar_arr).sum())}] "
+            f"cfg[power_kw={cfg.power_kw},energy_kwh={cfg.energy_kwh},"
+            f"soc=[{soc_min_kwh:.3g},{soc_max_kwh:.3g}],p_kwh={p_kwh:.3g},"
+            f"g_max={g_max:.3g},export_cap={export_cap:.3g}]"
+        )
+        raise RuntimeError(
+            f"BESS dispatch LP did not solve to optimality "
+            f"(status={status!r}, condition={condition!r}). {diag}"
+        )
 
     c_vals = c.solution.to_pandas().values
     d_vals = d.solution.to_pandas().values
