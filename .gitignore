@@ -108,3 +108,7 @@ flat_log*.txt
 scripts/policy_paper/data/
 scripts/policy_paper/output/
 scripts/policy_paper/results*.json
+
+# Real client identity for the business-case generators (public repo).
+# Template: scripts/site_profile.example.json
+scripts/site_profile.json
