@@ -88,3 +88,23 @@ desktop.ini
 
 # Web app state (SQLite DB, uploads, run outputs)
 web_data/
+
+# Customer interval data (NMI meter reads, normalised CSVs, per-NMI reports).
+# This repo is public — never commit these.
+tariff_select/
+
+# Web app state for the demo instance (SQLite DB, uploads, run outputs).
+web_data_demo/
+
+# Loose run logs from batch/sweep/search scripts.
+*.log
+batch_log*.txt
+flat_log*.txt
+
+# Policy-paper run artefacts — all regenerable:
+#   make_loads.py     -> data/ (seeded synthetic profiles)
+#   run_scenarios.py  -> results*.json
+#   gen_policy_paper.py -> output/
+scripts/policy_paper/data/
+scripts/policy_paper/output/
+scripts/policy_paper/results*.json
