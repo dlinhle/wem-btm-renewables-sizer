@@ -42,6 +42,14 @@ WARN_BG = "#FFFBEB"
 # Chart series (reports + any in-app viz): brand first, then distinct hues.
 CHART_SERIES = ("#0F766E", "#D97706", "#334155", "#0284C7", "#7C3AED", "#BE185D")
 
+# The same six hues lifted to the 400 level for dark surfaces. The light ramp
+# is unreadable on ``_DARK["bg"]`` beyond the first two entries -- slate-700
+# disappears entirely -- and two-series reports have been getting by on
+# hand-written ``"#2DD4BF", "#FBBF24"`` literals, which is only tenable while
+# those two happen to equal _DARK["brand"] and _DARK["accent"]. A five-series
+# stack needs the whole ramp, and it belongs here rather than in a script.
+CHART_SERIES_DARK = ("#2DD4BF", "#FBBF24", "#94A3B8", "#38BDF8", "#A78BFA", "#F472B6")
+
 
 def hex6(value: str) -> str:
     """``#RRGGBB`` → ``RRGGBB`` for openpyxl fills / reportlab-adjacent APIs."""

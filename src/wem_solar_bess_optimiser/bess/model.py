@@ -18,6 +18,18 @@ class DispatchResult:
     soc_kwh: pd.Series        # state of charge (end of interval)
     grid_import_kwh: pd.Series
     grid_export_kwh: pd.Series
+    # Renewable energy thrown away rather than exported -- the battery was full
+    # (or unavailable) and the export cap was binding. Distinct from
+    # ``grid_export_kwh``: both are unusable to the site, but only curtailment
+    # never leaves the inverter. Optional so existing constructions still work;
+    # ``curtailed_or_zero`` gives a safe series either way.
+    curtailed_kwh: pd.Series | None = None
+
+    @property
+    def curtailed_or_zero(self) -> pd.Series:
+        if self.curtailed_kwh is None:
+            return pd.Series(0.0, index=self.charge_kwh.index, name="curtailed_kwh")
+        return self.curtailed_kwh
 
 
 def soc_bounds(cfg: BESSConfig) -> tuple[float, float]:

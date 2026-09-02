@@ -1,0 +1,113 @@
+{
+  "_comment": [
+    "Tenancy wiring for scripts/l56_portfolio_load_synth.py.",
+    "",
+    "This repo is public and inputs/ is gitignored, so the real tenant names,",
+    "account names and site identifiers are not committed. Copy this file to",
+    "scripts/l56_components.json (gitignored) and fill it in, or point",
+    "$L56_COMPONENTS at a file kept outside the repo entirely.",
+    "",
+    "With no file present the synthesis still runs end to end against these",
+    "placeholders, so the method, the figures and the report layout can be",
+    "checked without disclosing the client. Only the names come from here --",
+    "every number is read from the meter data.",
+    "",
+    "portfolio_title / portfolio_meta name the estate on the face of the report.",
+    "Each component needs: key (the CSV column), label (display name),",
+    "site_identifier and account_prefix (how the tenancy is found in the Site AM",
+    "workbook), file_glob (which workbook holds it) and tenancy (a short",
+    "location note). exclusions are periods to measure and report but never sum."
+  ],
+  "portfolio_title": "Industrial estate portfolio",
+  "portfolio_meta": "Multi-tenant industrial estate, WA",
+  "components": [
+    {
+      "key": "tenant_a_kwh",
+      "label": "Tenant A",
+      "site_identifier": "ENP0000001",
+      "account_prefix": "Tenant A Pty Ltd",
+      "file_glob": "Site AM Data Report (01_12_2025 - 31_07_2026)*.xlsx",
+      "tenancy": "Unit 1"
+    },
+    {
+      "key": "tenant_b_kwh",
+      "label": "Tenant B",
+      "site_identifier": "ENP0000002",
+      "account_prefix": "Tenant B Pty Ltd",
+      "file_glob": "Site AM Data Report (01_01_2026 - 31_08_2026)*.xlsx",
+      "tenancy": "Unit 2"
+    },
+    {
+      "key": "tenant_c_kwh",
+      "label": "Tenant C",
+      "site_identifier": "ENP0000003",
+      "account_prefix": "Tenant C Pty Ltd",
+      "file_glob": "Site AM Data Report (01_04_2026 - 31_07_2026)*.xlsx",
+      "tenancy": "Unit 3"
+    },
+    {
+      "key": "common_kwh",
+      "label": "Common services",
+      "site_identifier": "ENP0000004",
+      "account_prefix": "Landlord",
+      "file_glob": "Site AM Data Report (01_12_2025 - 31_08_2026)*.xlsx",
+      "tenancy": "Common services"
+    }
+  ],
+  "maker": {
+    "key": "offsite_kwh",
+    "label": "Off-site premises",
+    "nmi": "0000000000",
+    "sheet_hint": "WPC data",
+    "file_glob": "*Synthesized*.xlsx",
+    "format": "hourly_xlsx",
+    "calendar_map": "calendar_date",
+    "sheet": "Sheet1",
+    "timestamp_col": "timestamp",
+    "value_col": "Adjusted The Maker Consumption With New Load",
+    "source_year": 2021,
+    "_legacy_nem12": {
+      "format": "nem12_asexml",
+      "calendar_map": "dow_preserving",
+      "file_glob": "*NEM12*.xlsx",
+      "nmi": "0000000000",
+      "sheet_hint": "WPC data",
+      "source_year": 2024,
+      "_note": "the superseded metered source; swap this block back in to reproduce the earlier profile"
+    }
+  },
+  "lynch_key": "tenant_c_kwh",
+  "exclusions": [
+    {
+      "site_identifier": "ENP0000002",
+      "account_prefix": "Landlord",
+      "first": "2026-02-04",
+      "last": "2026-03-20",
+      "reason": "Landlord-held fit-out before the tenant took occupancy"
+    },
+    {
+      "site_identifier": "ENP0000003",
+      "account_prefix": "Landlord",
+      "first": "2026-06-01",
+      "last": "2026-07-14",
+      "reason": "Vacancy then handover ramp before the tenant took occupancy"
+    },
+    {
+      "site_identifier": "ENP0000004",
+      "account_prefix": "The Occupier",
+      "first": "2025-12-02",
+      "last": "2025-12-17",
+      "reason": "Prior account holder on the common services meter"
+    }
+  ],
+  "seasonal_donor": {
+    "label": "Metered off-site premises, CY2024",
+    "format": "asexml_nem12",
+    "file_glob": "*NEM12*.xlsx",
+    "nmi": "0000000000",
+    "sheet_hint": "WPC data",
+    "basis": "gross",
+    "source_year": 2024,
+    "_note": "Seasonal index only. Kept on the metered series because the supplied profile's monthly shape is a production schedule, not weather, and it is the donor for months no tenancy has ever metered. Remove this block to use the load component itself as the donor."
+  }
+}

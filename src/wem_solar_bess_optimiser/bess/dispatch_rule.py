@@ -170,12 +170,20 @@ def dispatch_rule(
     grid_import, grid_export = apply_coupling_topology(
         solar_ac_kwh, c_s, d_s, load_kwh, cfg,
     )
+    # Curtailment falls out of the energy balance rather than being tracked:
+    #   load + charge + export + curtail == solar + discharge + import
+    # The rule dispatcher never curtails explicitly, but `apply_coupling_topology`
+    # zeroes or caps export, and whatever that drops is curtailed in fact.
+    curt_s = (
+        (solar_ac_kwh + d_s + grid_import) - (load_kwh + c_s + grid_export)
+    ).clip(lower=0.0).rename("curtailed_kwh")
     return DispatchResult(
         charge_kwh=c_s,
         discharge_kwh=d_s,
         soc_kwh=soc_s,
         grid_import_kwh=grid_import,
         grid_export_kwh=grid_export,
+        curtailed_kwh=curt_s,
     )
 
 

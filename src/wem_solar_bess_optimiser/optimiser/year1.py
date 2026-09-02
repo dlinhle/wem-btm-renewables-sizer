@@ -48,13 +48,24 @@ class Year1Result:
     grid_export_kwh: pd.Series
     renewable_penetration_year1: float
     annual_solar_generation_kwh: float
-    annual_solar_self_consumption_kwh: float
+    annual_solar_self_consumption_kwh: float   # direct solar->load only
     annual_solar_export_kwh: float
     annual_bess_throughput_kwh: float
     bess_cycles_year1: float
     monthly_peak_kva_with_system: dict
     dispatch_strategy: str
     runtime_seconds: float
+    # Solar that is neither exported nor curtailed -- i.e. everything the site
+    # actually absorbed, including energy routed through the battery and
+    # discharged against load later. This is the quantity a rooftop licence
+    # priced on "renewable absorption into the load" is written against;
+    # ``annual_solar_self_consumption_kwh`` excludes battery-routed energy and
+    # so understates it. Absorption computed this way is also robust to the LP's
+    # export/curtail degeneracy -- the tie-breaker prices `x` but not `curt`, so
+    # the split between them is solver-dependent while their sum is not.
+    annual_solar_absorbed_kwh: float = 0.0
+    annual_solar_curtailed_kwh: float = 0.0
+    curtailed_kwh: pd.Series | None = None
     ircr_capacity_mw: float = 0.0  # capacity-adjusted MW used to allocate IRCR
     tariff: str = ""
     baseline_breakdown: dict = field(default_factory=dict)
@@ -291,6 +302,11 @@ def evaluate_year1(
             (solar_ac - d.grid_export_kwh - d.charge_kwh).clip(lower=0.0).sum()
         ),
         annual_solar_export_kwh=float(d.grid_export_kwh.sum()),
+        annual_solar_absorbed_kwh=float(
+            (solar_ac - d.grid_export_kwh - d.curtailed_or_zero).clip(lower=0.0).sum()
+        ),
+        annual_solar_curtailed_kwh=float(d.curtailed_or_zero.sum()),
+        curtailed_kwh=d.curtailed_or_zero,
         annual_bess_throughput_kwh=throughput,
         bess_cycles_year1=cycles,
         monthly_peak_kva_with_system=monthly_kva,

@@ -1,0 +1,34 @@
+{
+  "_comment": [
+    "Rooftop licence fee payable to the landowner, in $/kWp/yr on the total",
+    "installed DC capacity, indexed to CPI. The rate is selected by the",
+    "whole-site renewable absorption -- the share of solar generation that is",
+    "neither curtailed nor exported, so energy routed through the battery and",
+    "discharged against load counts as absorbed.",
+    "",
+    "The rates below are the shipped default from cost_stack_template.yaml.",
+    "They are a placeholder, NOT a commercial position: the real scale for a",
+    "given site is negotiated with the landowner and is confidential, so it",
+    "lives in scripts/l56_rental_scale.json, which is gitignored. Copy this",
+    "file there and replace the numbers, or point --rental-scale at a file",
+    "kept outside the repo entirely.",
+    "",
+    "scripts/l56_pv_developer.py deliberately REFUSES to run on the shipped",
+    "default and requires --allow-shipped-rental-scale to override, so a study",
+    "cannot silently be published against these placeholder rates.",
+    "",
+    "65% is stated as the minimum commercially viable absorption. It is a soft",
+    "floor: the rate clamps at the 65% value below that point and sizing",
+    "continues, with 65% drawn as a reference line in the report."
+  ],
+  "rooftop_rental_scale_by_absorption_pct": {
+    "65.0": 42.7,
+    "70.0": 47.5,
+    "75.0": 52.4,
+    "80.0": 57.2,
+    "85.0": 62.0,
+    "90.0": 66.9,
+    "95.0": 71.7,
+    "100.0": 76.5
+  }
+}

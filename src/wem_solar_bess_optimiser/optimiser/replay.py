@@ -383,11 +383,24 @@ def _original_load_series(year1: Year1Result) -> pd.Series:
         grid_import - grid_export = net
 
     so ``load = grid_import - grid_export - bess_charge + solar_ac + bess_discharge``.
+
+    The LP dispatcher adds a curtailment term to that balance::
+
+        load + bess_charge + grid_export + curtailed == solar_ac + bess_discharge + grid_import
+
+    so curtailed energy must be subtracted as well. Omitting it inflates the
+    reconstructed load by the curtailed volume in every replay year, which then
+    propagates into ``AnnualKPI.renewable_supplied_kwh`` (computed as
+    ``load - grid_import``). Curtailment is zero for the rule dispatcher and for
+    any LP run that never spills, so this changes nothing in those cases.
     """
-    return (
+    load = (
         year1.grid_import_kwh
         - year1.grid_export_kwh
         - year1.bess_charge_kwh
         + year1.bess_discharge_kwh
         + year1.solar_ac_kwh
     )
+    if year1.curtailed_kwh is not None:
+        load = load - year1.curtailed_kwh
+    return load

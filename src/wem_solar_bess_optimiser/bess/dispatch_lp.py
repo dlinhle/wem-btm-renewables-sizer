@@ -180,6 +180,7 @@ def dispatch_lp(
     g_vals = g.solution.to_pandas().values
     x_vals = x.solution.to_pandas().values
     s_vals = s.solution.to_pandas().values
+    curt_vals = curt.solution.to_pandas().values
 
     return DispatchResult(
         charge_kwh=pd.Series(c_vals, index=idx, name="bess_charge_kwh"),
@@ -187,4 +188,5 @@ def dispatch_lp(
         soc_kwh=pd.Series(s_vals, index=idx, name="bess_soc_kwh"),
         grid_import_kwh=pd.Series(g_vals, index=idx, name="grid_import_kwh"),
         grid_export_kwh=pd.Series(x_vals, index=idx, name="grid_export_kwh"),
+        curtailed_kwh=pd.Series(curt_vals, index=idx, name="curtailed_kwh"),
     )

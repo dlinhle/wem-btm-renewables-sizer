@@ -112,3 +112,11 @@ scripts/policy_paper/results*.json
 # Real client identity for the business-case generators (public repo).
 # Template: scripts/site_profile.example.json
 scripts/site_profile.json
+
+# Tenancy wiring for the L56 portfolio load synthesis (names + NMIs).
+# Template: scripts/l56_components.example.json
+scripts/l56_components.json
+
+# Negotiated rooftop licence rates for the L56 developer study (confidential
+# commercial terms). Template: scripts/l56_rental_scale.example.json
+scripts/l56_rental_scale.json

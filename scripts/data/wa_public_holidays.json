@@ -1,0 +1,48 @@
+{
+  "_comment": [
+    "WA gazetted public holidays. Used to give each metered component its own",
+    "learned 'holiday' day-type rather than letting calendar effects leak into",
+    "the weather-driven seasonal index. Covers CY2024 (The Maker's metered",
+    "year), the Lot 56 observed span (Dec 2025 - Aug 2026) and the synthesis",
+    "window (2025-09-01 .. 2026-08-31).",
+    "King's Birthday (WA) is proclaimed annually and moves; the dates below are",
+    "the published ones and should be re-checked against the WA gazette before",
+    "this profile is relied on for a year not listed here."
+  ],
+  "2024": {
+    "2024-01-01": "New Year's Day",
+    "2024-01-26": "Australia Day",
+    "2024-03-04": "Labour Day (WA)",
+    "2024-03-29": "Good Friday",
+    "2024-04-01": "Easter Monday",
+    "2024-04-25": "Anzac Day",
+    "2024-06-03": "Western Australia Day",
+    "2024-09-23": "King's Birthday (WA)",
+    "2024-12-25": "Christmas Day",
+    "2024-12-26": "Boxing Day"
+  },
+  "2025": {
+    "2025-01-01": "New Year's Day",
+    "2025-01-27": "Australia Day (observed)",
+    "2025-03-03": "Labour Day (WA)",
+    "2025-04-18": "Good Friday",
+    "2025-04-21": "Easter Monday",
+    "2025-04-25": "Anzac Day",
+    "2025-06-02": "Western Australia Day",
+    "2025-09-29": "King's Birthday (WA)",
+    "2025-12-25": "Christmas Day",
+    "2025-12-26": "Boxing Day"
+  },
+  "2026": {
+    "2026-01-01": "New Year's Day",
+    "2026-01-26": "Australia Day",
+    "2026-03-02": "Labour Day (WA)",
+    "2026-04-03": "Good Friday",
+    "2026-04-06": "Easter Monday",
+    "2026-04-27": "Anzac Day (observed)",
+    "2026-06-01": "Western Australia Day",
+    "2026-09-28": "King's Birthday (WA)",
+    "2026-12-25": "Christmas Day",
+    "2026-12-28": "Boxing Day (observed)"
+  }
+}
