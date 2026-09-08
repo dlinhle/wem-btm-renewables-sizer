@@ -188,7 +188,69 @@ def apply_losses(volumetric: pd.Series, inp: CostStackInputs) -> pd.Series:
     return volumetric * dlf * tlf
 
 
-# ---- IRCR (synthetic / window-proxy default; real CSV when available) -----
+# ---- IRCR (published peaks when supplied; window proxy otherwise) ---------
+
+
+def ircr_actual_12_peak_per_interval_cost(
+    import_kwh: pd.Series, inp: CostStackInputs
+) -> tuple[pd.Series, dict]:
+    """IRCR costed on the published SWIS peak trading intervals. SPEC §5.4.2.
+
+    Mode A. A customer's Individual Reserve Capacity Requirement is set by its
+    demand *during the intervals the system peaked*, not during its own busiest
+    half hours, so the two can differ sharply: a site whose own peak misses the
+    system peak carries less capacity than the window proxy implies, and one
+    that coincides with it carries more. The proxy also screens to weekdays,
+    which the real peaks need not respect.
+
+    Peaks are supplied per cap-year through ``ircr.user_supplied_future_peaks``
+    as timestamps matching the load index — interval-start, tz-naive local, the
+    convention the meter data uses. A supplied timestamp absent from the index
+    is reported in the methodology rather than silently skipped, because a peak
+    that fails to match is a data-alignment error, not a zero-demand interval.
+    """
+    methodology: dict = {"mode": "actual_12_peak", "by_cap_year": {}}
+    out = pd.Series(0.0, index=import_kwh.index, dtype=float)
+    idx = import_kwh.index
+    for cap_year, stamps in (inp.ircr.user_supplied_future_peaks or {}).items():
+        c_int = int(cap_year)
+        wanted = [pd.Timestamp(s) for s in stamps]
+        present = [t for t in wanted if t in idx]
+        missing = [str(t) for t in wanted if t not in idx]
+        if not present:
+            methodology["by_cap_year"][c_int] = {
+                "n_intervals": 0, "missing_intervals": missing,
+                "note": "no supplied peak interval falls inside the load window",
+            }
+            continue
+        peak_mw = np.array([float(import_kwh.loc[t]) * 2.0 / 1000.0 for t in present])
+        median_mw = float(np.median(peak_mw))
+        tdl = resolve_rate(inp.ircr.tdl_ratio_cap, c_int)
+        total = resolve_rate(inp.ircr.total_ratio_cap, c_int)
+        rcp = resolve_rate(inp.ircr.rcp_dollars_per_mw_year_cap, c_int)
+        srcc = resolve_rate(inp.ircr.srcc_pct_cap, c_int)
+        capacity_mw = median_mw * tdl * total * (1 + srcc / 100.0)
+        annual_cost = capacity_mw * rcp
+        # Spread the annual charge across the contributing intervals, as the
+        # window proxy does, so the per-interval frame stays comparable and the
+        # dispatcher's price signal keeps the same shape.
+        for ts in present:
+            out.loc[ts] += annual_cost / len(present)
+        order = np.argsort(-peak_mw)
+        methodology["by_cap_year"][c_int] = {
+            "median_mw": median_mw,
+            "tdl": tdl,
+            "total": total,
+            "srcc_pct": srcc,
+            "rcp": rcp,
+            "capacity_mw": capacity_mw,
+            "annual_cost_aud": annual_cost,
+            "n_intervals": len(present),
+            "peak_timestamps": [str(present[i]) for i in order],
+            "peak_mw": [float(peak_mw[i]) for i in order],
+            "missing_intervals": missing,
+        }
+    return out, methodology
 
 
 def ircr_window_proxy_per_interval_cost(
@@ -237,7 +299,13 @@ def ircr_window_proxy_per_interval_cost(
         top_ts = top_ts[order]
         top_kwh = top_kwh[order]
         top_mw = top_mw[order]
-        median_mw = float(np.median(top_mw))
+        median_raw_mw = float(np.median(top_mw))
+        # Scale toward the demand actually carried during the system peaks. The
+        # proxy ranks the customer's OWN busiest in-window intervals, which need
+        # not coincide with the SWIS peak that sets IRCR; where published peak
+        # intervals exist they can be used to calibrate this factor.
+        factor = float(inp.ircr.window_proxy_median_factor)
+        median_mw = median_raw_mw * factor
         tdl = resolve_rate(inp.ircr.tdl_ratio_cap, c_int)
         total = resolve_rate(inp.ircr.total_ratio_cap, c_int)
         rcp = resolve_rate(inp.ircr.rcp_dollars_per_mw_year_cap, c_int)
@@ -250,6 +318,8 @@ def ircr_window_proxy_per_interval_cost(
             out.loc[ts] += per_interval
         methodology["by_cap_year"][c_int] = {
             "median_mw": median_mw,
+            "median_raw_mw": median_raw_mw,
+            "median_factor": factor,
             "tdl": tdl,
             "total": total,
             "srcc_pct": srcc,
@@ -326,8 +396,13 @@ def compute_cost_stack(
     else:
         energy_u, lgc_u, stc_u, ess_u, mkt_u, rp_u = energy, lgc, stc, ess, mkt, rp
 
-    # IRCR — Mode B fallback (no AEMO CSV fetch yet).
-    ircr_series, ircr_meth = ircr_window_proxy_per_interval_cost(import_kwh, cost_inputs)
+    # IRCR — Mode A on the published SWIS peaks where they have been supplied,
+    # Mode B window proxy otherwise. There is still no AEMO CSV fetch, so
+    # ``mode: actual_12_peak`` alone is not enough to select Mode A.
+    if cost_inputs.ircr.mode == "actual_12_peak" and cost_inputs.ircr.user_supplied_future_peaks:
+        ircr_series, ircr_meth = ircr_actual_12_peak_per_interval_cost(import_kwh, cost_inputs)
+    else:
+        ircr_series, ircr_meth = ircr_window_proxy_per_interval_cost(import_kwh, cost_inputs)
 
     # Export revenue (positive — subtracted from total).
     export_rev = export_revenue_series(export_kwh, cost_inputs)

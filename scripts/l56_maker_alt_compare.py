@@ -64,6 +64,25 @@ from wem_solar_bess_optimiser.cost_stack.stack import compute_cost_stack  # noqa
 from wem_solar_bess_optimiser.cost_stack.yaml_loader import load_cost_stack  # noqa: E402
 from wem_solar_bess_optimiser.domain.types import SiteStandingData  # noqa: E402
 
+
+def _base_date_factor(*a, **k):
+    """CPI escalation from the price base date to the operation start.
+
+    Imported lazily from l56_pv_developer so the two studies cannot drift onto
+    different escalation conventions -- the contract escalates the solar and
+    import management prices by CPI/CPIo, and the developer study already
+    encodes that with actual CPI for the elapsed leg and a forward rate for the
+    remainder.
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "_l56_pv_developer", REPO / "scripts" / "l56_pv_developer.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["_l56_pv_developer"] = mod
+    spec.loader.exec_module(mod)
+    return mod.base_date_factor(*a, **k)
+
+
 IN_DIR = REPO / "inputs" / "l56_actualised_with_maker"
 DEF_EXTRACT = IN_DIR / "260902 - Grid Import Extract - L56 with Maker.xlsx"
 DEF_COST_STACK = IN_DIR / "cost_stack_l56_current.yaml"
@@ -206,8 +225,16 @@ def build(args) -> dict:
     mk_solar_kwh = float((maker * (1.0 - ratio)).sum())
     ttc = float(maker.sum())
 
-    sec_aud = args.solar_price * mk_solar_kwh
-    imc_aud = args.imc_price * mk_grid_kwh
+    # Both the solar electricity price and the import management price are CPI
+    # escalated under the Electricity Supply Agreement, so the quoted rates are
+    # lifted from their base date to the operation start before they are billed.
+    esc_factor, esc_detail = _base_date_factor(
+        args.escalation_base, args.operation_start, args.cpi_from, args.cpi_to,
+        args.cpi_to_date, args.price_escalation_pct)
+    solar_price = args.solar_price * esc_factor
+    imc_price = args.imc_price * esc_factor
+    sec_aud = solar_price * mk_solar_kwh
+    imc_aud = imc_price * mk_grid_kwh
     # B1 is arithmetically identical to this share of the whole site's cost, so
     # it doubles as the yardstick the B2 attribution measures against.
     share = ttc / float(total.sum())
@@ -234,12 +261,16 @@ def build(args) -> dict:
             "assumed_power_factor": args.power_factor,
             "dlf": 1.0470,
             "tlf": 1.0146,
-            "solar_electricity_price_aud_per_kwh": args.solar_price,
-            "import_management_price_aud_per_kwh": args.imc_price,
+            "solar_electricity_price_aud_per_kwh": solar_price,
+            "import_management_price_aud_per_kwh": imc_price,
+            "solar_electricity_price_quoted_aud_per_kwh": args.solar_price,
+            "import_management_price_quoted_aud_per_kwh": args.imc_price,
+            "price_escalation": esc_detail,
             "lgc_spot_aud_per_cert": 9.50,
             "stc_spot_aud_per_cert": 40.00,
             "greenpower_aud_per_mwh_excl_loss": 9.46,
             "reserve_capacity_price_aud_per_mw_ircr_year": 175760.0,
+            "ircr_median_factor": cost_inputs.ircr.window_proxy_median_factor,
             # The YAML asks for actual_12_peak but the stack has no AEMO peak-interval
             # fetch, so it falls back to the Mode B window proxy. Recorded here because
             # it is an assumption, not a detail: it is applied identically to all three
@@ -350,8 +381,11 @@ def render_md(d: dict) -> str:
     L.append(
         "The counterfactual is no longer bundled retail (35.12 / 22.62 c/kWh plus "
         "GreenPower). It is our own modelled grid-import cost stack. The contracted "
-        "solar electricity price stays flat at "
-        f"${i['solar_electricity_price_aud_per_kwh']:.2f}/kWh."
+        "solar electricity price is "
+        f"${i['solar_electricity_price_quoted_aud_per_kwh']:.2f}/kWh quoted at "
+        f"{i['price_escalation']['base_date']}, escalated to "
+        f"${i['solar_electricity_price_aud_per_kwh']:.4f}/kWh at "
+        f"{i['price_escalation']['operation_start']}."
     )
     L.append("")
     L.append(
@@ -380,9 +414,13 @@ def render_md(d: dict) -> str:
         ("Site import ratio, energy weighted",
          f"{a['site_import_ratio_energy_weighted']:.4f}"),
         ("Solar electricity price",
-         f"${i['solar_electricity_price_aud_per_kwh']:.2f}/kWh, flat"),
+         f"${i['solar_electricity_price_aud_per_kwh']:.4f}/kWh "
+         f"(${i['solar_electricity_price_quoted_aud_per_kwh']:.2f} escalated "
+         f"x{i['price_escalation']['factor']:.6f})"),
         ("Import management price",
-         f"${i['import_management_price_aud_per_kwh']:.3f}/kWh"),
+         f"${i['import_management_price_aud_per_kwh']:.4f}/kWh "
+         f"(${i['import_management_price_quoted_aud_per_kwh']:.3f} escalated)"),
+        ("Price escalation", i['price_escalation']['method']),
         ("LGC / STC spot",
          f"${i['lgc_spot_aud_per_cert']:.2f} / ${i['stc_spot_aud_per_cert']:.2f} "
          "per certificate"),
@@ -492,13 +530,13 @@ def render_md(d: dict) -> str:
         )
         L.append(
             f"| SEC - solar electricity charge | {ca['solar_quantity_kwh']:,.0f} kWh "
-            f"| ${i['solar_electricity_price_aud_per_kwh']:.2f}/kWh "
+            f"| ${i['solar_electricity_price_aud_per_kwh']:.4f}/kWh "
             f"| {_m(ca['sec_aud'])} |"
         )
         L.append(
             f"| IMC - import management charge | "
             f"{ca['grid_import_quantity_kwh']:,.0f} kWh | "
-            f"${i['import_management_price_aud_per_kwh']:.3f}/kWh "
+            f"${i['import_management_price_aud_per_kwh']:.4f}/kWh "
             f"| {_m(ca['imc_aud'])} |"
         )
         L.append(
@@ -617,6 +655,17 @@ def main() -> None:
     ap.add_argument("--solar-price", type=float, default=SOLAR_PRICE, help="$/kWh, flat")
     ap.add_argument("--imc-price", type=float, default=IMC_PRICE,
                     help="$/kWh import management")
+    ap.add_argument("--escalation-base", default="2025-06-01",
+                    help="date the contracted prices are quoted at (CPIo)")
+    ap.add_argument("--operation-start", default="2026-10-01",
+                    help="date the prices are escalated to")
+    ap.add_argument("--cpi-from", type=float, default=98.49,
+                    help="CPI index at the escalation base date")
+    ap.add_argument("--cpi-to", type=float, default=103.31,
+                    help="CPI index at --cpi-to-date")
+    ap.add_argument("--cpi-to-date", default="2026-06-01")
+    ap.add_argument("--price-escalation-pct", type=float, default=2.5,
+                    help="forward rate for the leg beyond the last actual CPI")
     ap.add_argument("--tni", default="WMUR")
     ap.add_argument("--power-factor", type=float, default=0.9)
     ap.add_argument("--out", default=str(DEF_OUT), help="output directory")

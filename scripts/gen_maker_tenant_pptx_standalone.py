@@ -62,7 +62,9 @@ ASSUMPTIONS_TITLE = "Assumptions and Basis of Preparation"
 
 
 def money(x):
-    return "$" + format(round(x), ",.0f")
+    """Negatives read '-$1,234', not '$-1,234'. The benefit can go negative."""
+    sign = "-" if x < 0 else ""
+    return sign + "$" + format(round(abs(x)), ",.0f")
 
 
 def kwh(x):
@@ -222,11 +224,14 @@ def assumption_blocks(analysis: dict, d: dict) -> list[tuple[str, list[str]]]:
             "2026/27 Western Power Price List, unadjusted, applied to the whole 12-month period as "
             "a single billing period." % t,
             "Reserve capacity is calculated at a Reserve Capacity Price of $%s per MW of "
-            "Individual Reserve Capacity Requirement per annum (Capacity Year 2026-27), applied to "
-            "the median of the twelve highest weekday 17:00-19:00 intervals in the Hot Season "
-            "(December to March). Published AEMO peak intervals have not been used. The same "
-            "method is applied to both columns."
-            % format(inp["reserve_capacity_price_aud_per_mw_ircr_year"], ",.0f"),
+            "Individual Reserve Capacity Requirement per annum (Capacity Year 2026-27). The "
+            "requirement is estimated as the median of the twelve highest weekday 17:00-19:00 "
+            "intervals in the Hot Season (December to March), scaled by a coincidence factor of "
+            "%.2f to reflect that a customer's own busiest intervals are not the intervals at "
+            "which the SWIS peaks. The same method and the same factor are applied to both "
+            "columns."
+            % (format(inp["reserve_capacity_price_aud_per_mw_ircr_year"], ",.0f"),
+               inp.get("ircr_median_factor", 1.0)),
             "Environmental charges assume Large-scale Generation Certificates at $%.2f and "
             "Small-scale Technology Certificates at $%.2f per certificate. GreenPower is charged "
             "at %.3f c/kWh before loss factors."
@@ -236,6 +241,17 @@ def assumption_blocks(analysis: dict, d: dict) -> list[tuple[str, list[str]]]:
             "distribution loss factor of %.4f and a transmission loss factor of %.4f. Network and "
             "reserve capacity charges are not subject to loss factors."
             % (inp["dlf"], inp["tlf"]),
+            "The solar electricity price and the import management price are CPI escalated under "
+            "your Electricity Supply Agreement. The contracted rates of %.2f c/kWh and %.1f c/kWh, "
+            "quoted at %s, are escalated by a factor of %.6f to %.4f c/kWh and %.4f c/kWh at the "
+            "%s operation start (%s)."
+            % (inp["solar_electricity_price_quoted_aud_per_kwh"] * 100,
+               inp["import_management_price_quoted_aud_per_kwh"] * 100,
+               inp["price_escalation"]["base_date"], inp["price_escalation"]["factor"],
+               inp["solar_electricity_price_aud_per_kwh"] * 100,
+               inp["import_management_price_aud_per_kwh"] * 100,
+               inp["price_escalation"]["operation_start"],
+               inp["price_escalation"]["method"]),
         ]),
         ("Data, modelling and exclusions", [
             "Consumption data for the Bassendean facility was supplied on an hourly basis and "
@@ -366,7 +382,7 @@ def populate(template: Path, out: Path, d: dict, analysis: dict) -> None:
     set_cell(t28, 10, 1, kwh(e["grid_kwh"]));   set_cell(t28, 11, 2, money(e["iec_aud"]))
     set_cell(t28, 13, 1, cents(e["solar_c"]))
     set_cell(t28, 14, 1, kwh(e["solar_kwh"]));  set_cell(t28, 15, 2, money(e["sec_aud"]))
-    set_cell(t28, 17, 1, cents(e["imc_c"], 1))
+    set_cell(t28, 17, 1, cents(e["imc_c"]))
     set_cell(t28, 18, 1, kwh(e["grid_kwh"]));   set_cell(t28, 19, 2, money(e["imc_aud"]))
 
     # Rows 0-11 of the two tables are now the same object in two columns, so the
@@ -439,7 +455,7 @@ def main(argv=None) -> int:
         say("    %-28s %6s c/kWh" % (label, cents(c)))
     say("    %-28s %6s c/kWh -> %s" % ("Total", cents(e["total_c"]), money(e["iec_aud"])))
     say("  solar @ %s c = %s" % (cents(e["solar_c"]), money(e["sec_aud"])))
-    say("  import management @ %s c = %s" % (cents(e["imc_c"], 1), money(e["imc_aud"])))
+    say("  import management @ %s c = %s" % (cents(e["imc_c"]), money(e["imc_aud"])))
     say("  TOTAL %s  = %s c/kWh" % (money(e["total_aud"]), cents(e["unit_c"])))
     say("")
     say("BENEFIT %s/yr  (%s c/kWh)" % (money(d["benefit_aud"]), cents(d["benefit_c_per_kwh"])))

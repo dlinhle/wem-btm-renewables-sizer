@@ -110,7 +110,17 @@ def load_cost_stack(
         window_proxy_override_start_hour=ircr_d.get("window_proxy_override_start_hour"),
         window_proxy_override_end_hour=ircr_d.get("window_proxy_override_end_hour"),
         window_proxy_top_n=int(ircr_d.get("window_proxy_top_n", 12)),
+        window_proxy_median_factor=float(ircr_d.get("window_proxy_median_factor", 1.0)),
         future_peaks_strategy=ircr_d.get("future_peaks_strategy", "repeat_latest"),
+        # Published SWIS peak trading intervals, keyed by cap-year end. Supplying
+        # these is what lets the stack cost IRCR on the real peaks rather than
+        # the window proxy; without them ``mode: actual_12_peak`` still falls
+        # back, because there is no peak-interval feed wired up.
+        user_supplied_future_peaks=(
+            {int(k): [str(t) for t in v]
+             for k, v in (ircr_d.get("user_supplied_future_peaks") or {}).items()}
+            or None
+        ),
     )
     ess = ESSConfig(rate_per_mwh_fy=_fy(raw["ess"]["rate_per_mwh_fy"]))
     market_fees = MarketFeesConfig(rate_per_mwh_fy=_fy(raw["market_fees"]["rate_per_mwh_fy"]))

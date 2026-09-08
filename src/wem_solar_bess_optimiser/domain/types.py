@@ -156,6 +156,11 @@ class IRCRConfig(BaseModel):
     window_proxy_override_start_hour: Optional[str] = None
     window_proxy_override_end_hour: Optional[str] = None
     window_proxy_top_n: int = 12
+    # Coincidence factor on the proxy median. The proxy ranks the customer's
+    # OWN busiest in-window intervals, which overstates the demand it actually
+    # carries during the system peaks that set IRCR. 1.0 leaves the proxy as it
+    # was; a lower value scales the median toward the coincident level.
+    window_proxy_median_factor: float = 1.0
     future_peaks_strategy: Literal["repeat_latest", "user_supplied"] = "repeat_latest"
     user_supplied_future_peaks: Optional[dict[int, list[str]]] = None
 

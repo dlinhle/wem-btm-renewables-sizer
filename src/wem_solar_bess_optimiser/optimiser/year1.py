@@ -112,7 +112,8 @@ def _ircr_lp_signal(load_index: pd.DatetimeIndex, ircr_cfg):
     rcp = resolve_rate(ircr_cfg.rcp_dollars_per_mw_year_cap, c_int)
     srcc = resolve_rate(ircr_cfg.srcc_pct_cap, c_int)
     k_eff = min(top_k, int(eligible.sum()))
-    k_factor = tdl * total * (1.0 + srcc / 100.0) * rcp  # $/MW-year
+    k_factor = (tdl * total * (1.0 + srcc / 100.0) * rcp
+                * float(ircr_cfg.window_proxy_median_factor))  # $/MW-year
     lam = k_factor * (2.0 / 1000.0) / k_eff if k_eff > 0 else 0.0
     return eligible, float(lam), top_k
 
