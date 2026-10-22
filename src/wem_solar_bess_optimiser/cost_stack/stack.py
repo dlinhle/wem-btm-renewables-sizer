@@ -431,53 +431,30 @@ def compute_cost_stack(
                 network_total += tot
                 network_breakdown.append({"fy_end": fy_int, "total_aud": tot})
             except FileNotFoundError:
-                # Fall back to escalation from the latest vendored FY. The
-                # naive fallback used to apply only `flat_c_per_kwh + fixed`,
-                # which collapses for TOU/demand tariffs (RT3/RT5/RT19/RT37…)
-                # whose `flat_c_per_kwh is None`. We now apply the full TOU +
-                # demand + fixed structure using the escalated rates.
+                # No list for this FY: price it on the latest vendored list with
+                # the full calculator (the tariff's own TOU bands, demand basis,
+                # kVA tiers, metering and the RT5/RT6 discount) and escalate the
+                # total at 2.5 %/yr per year beyond that list, the uniform rate
+                # ``fallback_escalate_rates`` uses. The earlier fallback rebuilt
+                # the bill by hand from escalated headline rates on generic
+                # weekday 15-21 bands and monthly all-interval maxima, which
+                # overstated annual-max tariffs (RT5/RT6): 15 % on the 500 MWh
+                # factory test load.
                 from .. import ACTIVE_FY_PRICE_LIST
                 latest_fy = int(ACTIVE_FY_PRICE_LIST.split("-")[0]) + 1  # "2026-27" -> 2027
-                with network_mod.use_price_list_fy(latest_fy):
-                    rates = network_mod.get_tariff_rates(tariff)
-                rates_esc = network_mod.fallback_escalate_rates(
-                    rates, years_beyond=fy_int - latest_fy
+                tot, br = network_mod.network_annual_cost(
+                    sub, tariff=tariff, fy_end=latest_fy,
+                    cmd_kVA=standing_data.cmd_kVA,
+                    assumed_power_factor=standing_data.assumed_power_factor,
+                    pricing_zone=pricing_zone,
+                    distance_to_substation_km=standing_data.distance_to_substation_km or 0.0,
+                    tni=standing_data.tni,
                 )
-                kwh = sub["kWh"]
-                days = max(1, (sub.index.max() - sub.index.min()).days + 1)
-                fixed_c = (rates_esc.fixed_c_per_day or 0.0) * days
-                if rates_esc.flat_c_per_kwh is not None:
-                    energy_c = float((kwh * rates_esc.flat_c_per_kwh).sum())
-                elif (rates_esc.on_peak_c_per_kwh is not None) or (
-                    rates_esc.off_peak_c_per_kwh is not None
-                ):
-                    on = float(rates_esc.on_peak_c_per_kwh or 0.0)
-                    off = float(rates_esc.off_peak_c_per_kwh or 0.0)
-                    labels = pd.Series(
-                        [network_mod.classify_tou(t) for t in kwh.index],
-                        index=kwh.index,
-                    )
-                    energy_c = float(
-                        kwh[labels == "on_peak"].sum() * on
-                        + kwh[labels == "off_peak"].sum() * off
-                    )
-                else:
-                    energy_c = 0.0
-                demand_c = 0.0
-                if rates_esc.demand_c_per_kva_day is not None:
-                    kw = kwh * 2.0
-                    kva = kw / standing_data.assumed_power_factor
-                    monthly = kva.groupby([kva.index.year, kva.index.month])
-                    for (_y, _m), grp in monthly:
-                        max_kva = float(grp.max())
-                        month_days = int(grp.resample("D").size().count())
-                        demand_c += (
-                            max_kva * rates_esc.demand_c_per_kva_day * month_days
-                        )
-                tot = (fixed_c + energy_c + demand_c) / 100.0
+                tot *= (1 + 2.5 / 100.0) ** max(0, fy_int - latest_fy)
                 network_total += tot
                 network_breakdown.append(
-                    {"fy_end": fy_int, "total_aud": tot, "fallback": True}
+                    {"fy_end": fy_int, "total_aud": tot, "fallback": True,
+                     "priced_on_fy_end": latest_fy}
                 )
 
     # Sensitivity scalar: multiply every grid-import cost component by the
