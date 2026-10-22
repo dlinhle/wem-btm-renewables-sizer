@@ -17,6 +17,8 @@ def dispatch_lp(
     ircr_price_per_kwh: float = 0.0,
     ircr_eligible: "np.ndarray | None" = None,
     ircr_top_k: int = 12,
+    demand_groups: "np.ndarray | None" = None,
+    demand_cost_per_kwh: "np.ndarray | None" = None,
 ) -> DispatchResult:
     """Solve a single-year LP for BESS dispatch.
 
@@ -30,6 +32,14 @@ def dispatch_lp(
     eligible intervals; ``ircr_price_per_kwh`` is the marginal capacity value
     ($/kWh) applied to the sum of the top-``ircr_top_k`` eligible imports. Left
     at the defaults (price 0), the LP behaves exactly as before.
+
+    Network demand charge (``demand_*`` args): a tariff that bills the maximum
+    import in a period (a month's on-peak half-hours for RT36, the year for
+    RT6) is represented exactly by one variable per period that bounds every
+    import in it from above. ``demand_groups`` maps each interval to its
+    period (``-1`` = not billed); ``demand_cost_per_kwh[k]`` is the dollar cost
+    of one more kWh-per-half-hour on period ``k``'s maximum (the c/kVA/day
+    rate x days x 2 / power factor / 100). Left as ``None``, nothing changes.
     """
     import linopy
 
@@ -145,6 +155,17 @@ def dispatch_lp(
                 name="ircr_topk",
             )
             obj = obj + ircr_price_per_kwh * (k_eff * tau + u.isel(t=elig_pos).sum())
+
+    if demand_groups is not None and demand_cost_per_kwh is not None:
+        groups = np.asarray(demand_groups, dtype=int)
+        costs = np.asarray(demand_cost_per_kwh, dtype=float)
+        live = [k for k in range(len(costs)) if costs[k] > 0.0 and (groups == k).any()]
+        if live:
+            peak = m.add_variables(lower=0.0, coords=[pd.Index(live, name="dg")], name="demand_peak")
+            for k in live:
+                pos = np.where(groups == k)[0]
+                m.add_constraints(peak.sel(dg=k) - g.isel(t=pos) >= 0, name=f"demand_cap_{k}")
+            obj = obj + (pd.Series(costs[live], index=pd.Index(live, name="dg")) * peak).sum()
 
     m.add_objective(obj)
 

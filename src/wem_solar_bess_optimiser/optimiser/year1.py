@@ -118,6 +118,69 @@ def _ircr_lp_signal(load_index: pd.DatetimeIndex, ircr_cfg):
     return eligible, float(lam), top_k
 
 
+def network_lp_signal(index: pd.DatetimeIndex, tariff: str, fy_end: int, pf: float,
+                      baseline_load: pd.Series | None = None):
+    """The network tariff as the LP sees it: a time-of-use energy rate per
+    interval ($/kWh) and, for a demand-billed tariff, the demand periods and
+    the dollar value of one more kWh-per-half-hour on each period's maximum.
+
+    Priced off one price list (``fy_end``) for the whole window, as the tenant
+    study bills it. Monthly bases are billed on a days-weighted mean of the
+    monthly maxima, so a month's maximum costs rate x days-in-month. The
+    annual basis (RT5/RT6) is linear above the tier's lower threshold; the
+    tier and its off-peak discount are fixed at the baseline load's values,
+    which is exact as long as the battery does not move the site across a tier.
+    """
+    from ..cost_stack import network as nm
+    from ..cost_stack import wp_tariff_reference as wp
+    with nm.use_price_list_fy(fy_end):
+        rates = nm.get_tariff_rates(tariff)
+        tiers = nm.get_tariff_tiers(tariff)
+    if rates.flat_c_per_kwh is not None:
+        energy_c = np.full(len(index), float(rates.flat_c_per_kwh))
+    else:
+        band_rate = {
+            "on_peak": rates.on_peak_c_per_kwh or 0.0,
+            "shoulder": rates.shoulder_c_per_kwh or 0.0,
+            "off_peak": rates.off_peak_c_per_kwh or 0.0,
+            "overnight": nm._rate_override(tariff, "overnight_c_per_kwh", rates, default=0.0),
+            "super_off_peak": nm._rate_override(tariff, "super_off_peak_c_per_kwh", rates, default=0.0),
+        }
+        band_rate["anytime"] = band_rate["on_peak"] or band_rate["off_peak"]
+        energy_c = np.array([band_rate.get(nm.classify_tou(t, tariff), 0.0) for t in index])
+    energy = pd.Series(energy_c / 100.0, index=index)
+
+    basis = wp.demand_basis_for(tariff)
+    unit = wp.demand_unit_for(tariff)
+    per_kwh = 2.0 / (pf if unit == "kVA" else 1.0)
+    groups = np.full(len(index), -1, dtype=int)
+    costs = np.zeros(0)
+    if basis != "none" and tiers and tiers[0].demand_c_per_kva_day:
+        months = pd.Series(index.year * 100 + index.month, index=index)
+        if basis in ("monthly_max", "monthly_on_peak_max"):
+            keys = sorted(months.unique())
+            gid = {m: i for i, m in enumerate(keys)}
+            mask = np.ones(len(index), dtype=bool)
+            if basis == "monthly_on_peak_max":
+                mask = np.array([nm.classify_tou(t, tariff) == "on_peak" for t in index])
+            groups = np.where(mask, months.map(gid).to_numpy(), -1)
+            days = months.groupby(months).size().reindex(keys).to_numpy() / 48.0
+            rate = tiers[0].demand_c_per_kva_day / 100.0
+            costs = rate * days * per_kwh
+        elif basis == "annual_max":
+            peak = (float(baseline_load.max()) * per_kwh) if baseline_load is not None else 0.0
+            tier = nm.pick_demand_tier(tiers, peak)
+            share = 0.0
+            if tariff in {"RT5", "RT6"} and baseline_load is not None:
+                labels = np.array([nm.classify_tou(t, tariff) for t in index])
+                off_frac = float(baseline_load[labels == "off_peak"].sum() / max(baseline_load.sum(), 1e-9))
+                share = wp.rt5_rt6_discount_share(peak, off_frac)
+            groups = np.zeros(len(index), dtype=int)
+            days = len(index) / 48.0
+            costs = np.array([(tier.demand_c_per_kva_day or 0.0) / 100.0 * days * per_kwh * (1.0 - share)])
+    return energy, groups, costs
+
+
 def evaluate_year1(
     solar: SolarConfig,
     bess: BESSConfig,
@@ -131,6 +194,8 @@ def evaluate_year1(
     pf: float = 0.9,
     auto_pick_scenario_tariff: bool = False,
     tariff_selection_kwargs: Optional[dict] = None,
+    network_aware: bool = False,
+    network_fy_end: Optional[int] = None,
 ) -> Year1Result:
     """Evaluate a sized (solar, BESS) configuration over year 1.
 
@@ -173,6 +238,15 @@ def evaluate_year1(
     # Marginal price proxy for the dispatcher (per kWh) — use the per-interval volumetric
     # cost from the baseline; this is roughly what a smart battery would see.
     price_per_kwh = baseline.per_interval["volumetric_total_aud"].div(year1_load.replace(0, 1e-9))
+    # ``network_aware`` adds the network tariff the battery actually saves on:
+    # its time-of-use energy rate in every interval and, for the LP, its demand
+    # charge. Off by default, so existing sweeps dispatch exactly as before.
+    demand_groups = demand_cost = None
+    if network_aware:
+        fy = int(network_fy_end or pd.Timestamp(year1_load.index[-1]).year)
+        net_energy, demand_groups, demand_cost = network_lp_signal(
+            year1_load.index, tariff, fy, pf, baseline_load=year1_load)
+        price_per_kwh = price_per_kwh + net_energy
     if dispatch == "rule":
         # Pass IRCR window info so the rule dispatch can reserve SoC for
         # the Hot Season weekday peak window (most valuable single
@@ -195,6 +269,8 @@ def evaluate_year1(
             ircr_price_per_kwh=ircr_lam,
             ircr_eligible=ircr_elig,
             ircr_top_k=ircr_k,
+            demand_groups=demand_groups,
+            demand_cost_per_kwh=demand_cost,
         )
     # Pick the scenario tariff. With per-cell selection on we re-cost the
     # residual import series under whichever eligible tariff prices it
