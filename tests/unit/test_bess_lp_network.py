@@ -43,6 +43,28 @@ def test_grid_charge_arbitrage_only_when_allowed():
     assert cost(on) < cost(off) - 1.0
 
 
+def test_solar_only_charging_takes_the_surplus_not_the_output():
+    """Solar below load all day, a cheap midday and a dear evening: with grid
+    charging off, an AC-coupled battery has no surplus to charge from, so it
+    stays empty even though the array is producing; DC-coupled, the array can
+    charge it directly."""
+    idx = _day()
+    load = pd.Series(8.0, index=idx)
+    solar = pd.Series(0.0, index=idx)
+    solar.iloc[18:30] = 5.0
+    price = pd.Series(0.10, index=idx)
+    price.iloc[18:30] = 0.05
+    price.iloc[34:42] = 0.40
+    ac = dispatch_lp(load, solar, _cfg(False), marginal_price_per_kwh=price)
+    assert ac.charge_kwh.sum() == pytest.approx(0.0, abs=1e-6)
+    dc_cfg = BESSConfig(power_kw=20.0, energy_kwh=40.0, soc_min=0.0, soc_max=1.0,
+                        rte_one_way=0.9, initial_soc=0.0, allow_grid_charge=False,
+                        export_allowed=False, coupling="DC")
+    dc = dispatch_lp(load, solar, dc_cfg, marginal_price_per_kwh=price)
+    assert dc.charge_kwh.iloc[18:30].sum() > 10.0
+    assert (dc.charge_kwh <= solar + 1e-6).all()
+
+
 def test_demand_term_lowers_the_billed_maximum():
     """A one-interval spike inside the demand period: priced as a demand
     charge, the LP pre-charges and flattens it; unpriced, it has no reason to."""

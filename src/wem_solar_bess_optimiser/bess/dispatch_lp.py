@@ -112,9 +112,15 @@ def dispatch_lp(
     soc_resid_t0 = s.isel(t=0) - eta * c.isel(t=0) + (1.0 / eta) * d.isel(t=0)
     m.add_constraints(soc_resid_t0 == initial, name="soc_initial")
 
-    # Grid-charge restriction
+    # Grid-charge restriction. AC-coupled, the battery and the load share one
+    # bus, so "from solar" means from the surplus over load: capping charge at
+    # the solar output alone would let the battery take solar the load needed
+    # while the grid served the load, which is grid charging by another name.
+    # DC-coupled, the array charges the battery ahead of the inverter, so the
+    # output itself is the cap.
     if not cfg.allow_grid_charge:
-        m.add_constraints(c - pd.Series(solar_arr, index=t_coords) <= 0, name="no_grid_charge")
+        cap = solar_arr if cfg.coupling == "DC" else np.maximum(solar_arr - load_arr, 0.0)
+        m.add_constraints(c - pd.Series(cap, index=t_coords) <= 0, name="no_grid_charge")
 
     # Objective: minimise Σ (price × g) − Σ (export_price × x)
     price = marginal_price_per_kwh.reindex(idx, fill_value=0.0).to_numpy(copy=False)
