@@ -21,11 +21,17 @@ service.
   flattens kVA enough to flip the customer off a demand tariff onto a
   flat one. The no-system baseline is always costed under the
   project-level tariff so the savings denominator stays apples-to-apples
-  across cells. The dispatcher itself is not re-run under the new
-  tariff (TOU shapes across tariffs are close enough that dispatch
-  decisions are stable); only the post-dispatch cost stack changes.
+  across cells. With the LP's network signal on (the default), a cell
+  whose residual switches tariff is dispatched again under the new
+  tariff and the cheaper of the two results is kept; the rule dispatch
+  is not re-run (only its post-dispatch cost stack changes).
 - Runs a **(solar kW × BESS kWh) sweep** with rule-based or LP dispatch and a
-  configurable-horizon (default 20 yr) project-life NPV/IRR/payback. Supports
+  configurable-horizon (default 20 yr) project-life NPV/IRR/payback. The
+  perfect-foresight **LP charges the battery from the grid whenever that
+  lowers the year's cost** (not only from solar surplus) and sees the
+  network tariff — its time-of-use energy rate and demand charge — on top
+  of the volumetric stack and the IRCR peak term (`--no-grid-charge` /
+  `--no-network-signal` to opt out; the rule dispatch uses neither). Supports
   per-load **auto-range** (`--auto-range`) so the sweep grid scales to peak
   demand rather than the default 0-500 kW × 0-500 kWh.
 - **Stage 2 — developer overlay.** For every positive-NPV config, computes a
@@ -136,9 +142,18 @@ wem-sizer size --load <PATH> \
                [--dispatch rule|lp] \
                [--tariff <CODE>] \
                [--no-per-cell-tariff] \
+               [--no-grid-charge] [--no-network-signal] \
                [--workers N] \
                [--output-dir outputs/<NAME>]
 ```
+
+`--no-grid-charge` restricts LP battery charging to solar surplus;
+`--no-network-signal` dispatches the LP on the volumetric price and IRCR
+term alone. By default the LP may charge from the grid and prices the
+baseline tariff's network charges in its objective (each interval's own
+FY list). Both flags are LP-only and recorded in `assumptions.json`
+under `optimiser.lp_grid_charge` / `optimiser.lp_network_signal`. API:
+`run_sizing_sweep(..., lp_grid_charge=True, lp_network_signal=True)`.
 
 `--no-per-cell-tariff` turns off the per-cell tariff re-selection that
 runs by default. With per-cell tariff on, each sized cell re-picks the
@@ -213,7 +228,8 @@ sweep grid is sized to its load's peak). Pass `--no-auto-range` to revert
 to the explicit `--solar-kw-range` / `--bess-kwh-range` values.
 
 `batch` also accepts `--coarse-refine` + the same refine-tuning flags as
-`size` — applied per-project independently.
+`size` — applied per-project independently — and `--no-grid-charge` /
+`--no-network-signal` (`run_batch(..., lp_grid_charge=, lp_network_signal=)`).
 
 The cross-project `batch_summary.html` includes:
 
@@ -480,6 +496,16 @@ price list).
   per slot. For full `P_kW × ratios` shave, lengthen duration via
   `OptimiserConfig.bess_c_rate` (`0.25` → 4h). The `bess_c_rate` knob is
   **API/YAML only — not exposed on the CLI yet.**
+- **A battery with no solar can be NPV-positive.** With grid charging the LP
+  fills the battery off-peak and empties it into the Hot-Season 17:00-19:00
+  window, so IRCR savings no longer depend on solar surplus. The LP has no
+  cycling cost, so it will also take small time-of-use spreads (cycle counts
+  above one a day are possible); `--no-grid-charge` reproduces the
+  solar-only behaviour.
+- Network charges for a financial year with no vendored price list are the
+  **latest list's full tariff calculation escalated at 2.5 %/yr** (flagged
+  `fallback` in `methodology.network_per_fy`). In a 20-year replay that is
+  every year from FY2028.
 - "Year-N savings declining" is **not** a safe assertion — YAML energy
   escalation (default 2.5 %/yr) often outpaces solar degradation (0.5 %/yr).
 - **Payback** uses real cashflow-stream crossover with interpolation. It will

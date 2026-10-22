@@ -158,6 +158,8 @@ def _cmd_size(args: argparse.Namespace) -> int:
             ),
             stc_install_year=_stc_install_year,
             stc_install_month=_stc_install_month,
+            lp_grid_charge=not bool(getattr(args, "no_grid_charge", False)),
+            lp_network_signal=not bool(getattr(args, "no_network_signal", False)),
             progress=progress_cb,
         )
         _emit(summary)
@@ -337,6 +339,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Assumed BESS install month, which sets the CER STC deeming factor. "
              "Default is six months from today.",
     )
+    pz.add_argument(
+        "--no-grid-charge", action="store_true",
+        help="LP dispatch only: restrict battery charging to solar surplus. By "
+             "default the LP may charge from the grid whenever that lowers the "
+             "year's cost.",
+    )
+    pz.add_argument(
+        "--no-network-signal", action="store_true",
+        help="LP dispatch only: dispatch on the volumetric price and IRCR term "
+             "alone, without the network tariff's time-of-use energy rate and "
+             "demand charge in the objective.",
+    )
     pz.set_defaults(func=_cmd_size)
 
     pa = sub.add_parser("anomaly-check", help="run plausibility checks on the full pipeline")
@@ -394,6 +408,18 @@ def _build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--coarse-step-multiplier", type=int, default=4)
     pb.add_argument("--refine-top-n", type=int, default=10)
     pb.add_argument("--refine-window-steps", type=int, default=1)
+    pb.add_argument(
+        "--no-grid-charge", action="store_true",
+        help="LP dispatch only: restrict battery charging to solar surplus. By "
+             "default the LP may charge from the grid whenever that lowers the "
+             "year's cost.",
+    )
+    pb.add_argument(
+        "--no-network-signal", action="store_true",
+        help="LP dispatch only: dispatch on the volumetric price and IRCR term "
+             "alone, without the network tariff's time-of-use energy rate and "
+             "demand charge in the objective.",
+    )
     pb.add_argument(
         "--no-per-cell-tariff", action="store_true",
         help="Disable per-cell tariff re-selection across the batch. See "
@@ -458,6 +484,8 @@ def _cmd_batch(args: argparse.Namespace) -> int:
             ),
             stc_install_year=_stc_install_year,
             stc_install_month=_stc_install_month,
+            lp_grid_charge=not bool(getattr(args, "no_grid_charge", False)),
+            lp_network_signal=not bool(getattr(args, "no_network_signal", False)),
             progress=lambda stage, msg: print(f"[{stage}] {msg}", file=sys.stderr, flush=True),
         )
     except Exception as exc:  # noqa: BLE001

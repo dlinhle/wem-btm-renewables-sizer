@@ -165,8 +165,10 @@ def _evaluate_cell(
         p_kw = b_kwh * 0.5
     p_kw_eff = max(p_kw, 0.0001)
     b_kwh_eff = max(b_kwh, 0.0001)
+    lp = opt.sizing_dispatch == "lp"
     bess_cfg = BESSConfig(
         power_kw=p_kw_eff, energy_kwh=b_kwh_eff, coupling=coupling,
+        allow_grid_charge=lp and opt.lp_grid_charge,
     )
     y1 = evaluate_year1(
         solar_cfg, bess_cfg, load, solar_profile,
@@ -175,6 +177,7 @@ def _evaluate_cell(
         config_id=f"s{s_kw:.0f}_b{b_kwh:.0f}",
         auto_pick_scenario_tariff=auto_pick_scenario_tariff,
         tariff_selection_kwargs=tariff_selection_kwargs,
+        network_aware=lp and opt.lp_network_signal,
     )
     if detail == "rough":
         cy0 = project_start.year

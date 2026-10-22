@@ -313,6 +313,14 @@ class OptimiserConfig(BaseModel):
     bess_kw_range: Optional[tuple[float, float, float]] = None
     dc_ac_ratio: float = 1.3
     sizing_dispatch: Literal["rule", "lp"] = "lp"
+    # Perfect-foresight LP only (the rule dispatch ignores both).
+    # ``lp_grid_charge`` lets the battery charge from the grid whenever that
+    # lowers the year's cost, not only from solar surplus. ``lp_network_signal``
+    # puts the network tariff (time-of-use energy rate and demand charge) into
+    # the LP's objective; without it the LP sees a flat energy price and has no
+    # reason to shift grid energy between bands.
+    lp_grid_charge: bool = True
+    lp_network_signal: bool = True
     stage2_top_n: int = 20
     stage2_dispatch: Literal["rule", "lp", "match_sizing"] = "match_sizing"
     max_workers: int = 4

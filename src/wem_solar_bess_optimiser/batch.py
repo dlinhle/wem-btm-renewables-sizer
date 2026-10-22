@@ -196,6 +196,8 @@ def run_batch(
     capex_bess_per_kwh: Optional[float] = None,
     stc_install_year: Optional[int] = None,
     stc_install_month: Optional[int] = None,
+    lp_grid_charge: bool = True,
+    lp_network_signal: bool = True,
     site_workers: int = 1,
     worker_budget: Optional[WorkerBudget] = None,
     on_project_done: Optional[Callable[[ProjectResult], None]] = None,
@@ -278,6 +280,8 @@ def run_batch(
         capex_bess_per_kwh=capex_bess_per_kwh,
         stc_install_year=stc_install_year,
         stc_install_month=stc_install_month,
+        lp_grid_charge=lp_grid_charge,
+        lp_network_signal=lp_network_signal,
     )
 
     total = len(projects)

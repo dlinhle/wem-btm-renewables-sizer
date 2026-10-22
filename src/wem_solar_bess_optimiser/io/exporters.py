@@ -3888,6 +3888,16 @@ def _section_optimiser(d: dict[str, Any]) -> str:
         ),
         ("IRR floor (renewable objective)", _fmt_pct_from_fraction(d.get("min_irr_for_renewable_obj", 0))),
     ]
+    if d.get("sizing_dispatch") == "lp":
+        rows[-1:-1] = [
+            ("LP battery charging",
+             "solar or grid, whichever costs less" if d.get("lp_grid_charge", False)
+             else "solar surplus only"),
+            ("LP price signal",
+             "volumetric stack + network TOU energy and demand + IRCR peaks"
+             if d.get("lp_network_signal", False)
+             else "volumetric stack + IRCR peaks"),
+        ]
     return _render_dl(rows)
 
 

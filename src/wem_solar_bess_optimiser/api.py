@@ -412,6 +412,8 @@ def run_sizing_sweep(
     capex_bess_per_kwh: Optional[float] = None,
     stc_install_year: Optional[int] = None,
     stc_install_month: Optional[int] = None,
+    lp_grid_charge: bool = True,
+    lp_network_signal: bool = True,
     progress=None,
 ) -> SweepSummary:
     """Run a sweep over ``(solar_kw, bess_kwh)`` and return JSON-friendly results.
@@ -443,6 +445,14 @@ def run_sizing_sweep(
     project-level tariff so the savings denominator stays apples-to-apples.
     Set False to revert to the locked-tariff model (one tariff for every
     cell, baseline and with-system alike).
+
+    ``lp_grid_charge`` and ``lp_network_signal`` (both default **True**)
+    apply to the LP dispatch only. The LP may charge the battery from the
+    grid whenever that lowers the year's cost, and it sees the baseline
+    tariff's network charges (time-of-use energy rate and demand charge) on
+    top of the volumetric stack and the IRCR peak term. Set either False to
+    restrict charging to solar surplus or to dispatch on the volumetric price
+    alone, as the LP did before.
 
     ``site_standing`` supplies the full standing-data record (TNI, distance
     to substation, contract max demand, voltage, power factor) — e.g. from a
@@ -536,6 +546,8 @@ def run_sizing_sweep(
         solar_kw_range=solar_kw_range,
         bess_kwh_range=bess_kwh_range,
         sizing_dispatch=sizing_dispatch,
+        lp_grid_charge=lp_grid_charge,
+        lp_network_signal=lp_network_signal,
         coarse_refine=coarse_refine,
         coarse_step_multiplier=coarse_step_multiplier,
         refine_top_n=refine_top_n,

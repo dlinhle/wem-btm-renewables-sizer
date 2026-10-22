@@ -44,8 +44,11 @@ def _evaluate_at(
     b_eff = max(bess_kwh, 0.0001)
     p_kw_eff = max(b_eff * opt.bess_c_rate, 0.0001)
     solar_cfg = SolarConfig(dc_kw=s_kw_eff, inverter_kw=inv_kw_eff, profile_source="user_csv")
-    bess_cfg = BESSConfig(power_kw=p_kw_eff, energy_kwh=b_eff)
-    y1 = evaluate_year1(solar_cfg, bess_cfg, load, solar_profile, site, cost, tariff=tariff, dispatch=opt.sizing_dispatch)
+    lp = opt.sizing_dispatch == "lp"
+    bess_cfg = BESSConfig(power_kw=p_kw_eff, energy_kwh=b_eff,
+                          allow_grid_charge=lp and opt.lp_grid_charge)
+    y1 = evaluate_year1(solar_cfg, bess_cfg, load, solar_profile, site, cost, tariff=tariff,
+                        dispatch=opt.sizing_dispatch, network_aware=lp and opt.lp_network_signal)
     plr = project_life_replay(y1, site, cost, finance, tariff=tariff, project_start=project_start)
     return ConfigFullResult(
         year1=y1,
